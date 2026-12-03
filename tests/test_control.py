@@ -8,6 +8,7 @@ from psycopg.errors import InsufficientPrivilege
 from sqlalchemy import text
 from sqlalchemy.exc import DBAPIError
 
+from app import code_coverage
 from app.config import Settings
 from app.db import transaction
 from app.errors import ErrorCode, TracerError
@@ -136,11 +137,12 @@ def test_invalid_setup_stores_nothing(body, field):
     assert table_counts() == before
 
 
-def test_coverage_report_has_null_counts_and_a_reason():
+def test_coverage_report_counts_the_measured_lines_with_a_reason():
     session_id = new_session()
-    unmeasured = {"covered": None, "total": None, "basis": control.CODE_COVERAGE_BASIS}
+    total = sum(len(lines) for lines in code_coverage.executable_lines().values())
+    unrun = {"covered": 0, "total": total, "basis": code_coverage.BASIS}
     assert control.coverage_report(session_id) == {
-        "session_id": session_id, "coverage": {"code": unmeasured}
+        "session_id": session_id, "coverage": {"code": unrun}
     }
 
 
@@ -413,6 +415,9 @@ def test_the_app_role_can_update_tags_and_draft_acceptance(table, column):
     *(f"UPDATE incident_groups SET {column} = {column} WHERE group_id = 'none'"
       for column in ("group_id", "session_id")),
     "DELETE FROM incident_groups WHERE group_id = 'none'",
+    *(f"UPDATE coverage_records SET {column} = {column} WHERE session_id = 'none'"
+      for column in ("seq", "session_id", "lines")),
+    "DELETE FROM coverage_records WHERE session_id = 'none'",
 ])
 def test_the_app_role_cannot_change_or_delete_stored_records(statement):
     # Matches no row, so a wrongly granted privilege still changes nothing.

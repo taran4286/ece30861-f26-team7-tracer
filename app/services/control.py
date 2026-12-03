@@ -15,6 +15,7 @@ from rfc3986_validator import validate_rfc3986
 from sqlalchemy import select, text
 from sqlalchemy.exc import IntegrityError
 
+from app import code_coverage
 from app.clock import utcnow
 from app.config import get_settings
 from app.db import transaction
@@ -53,8 +54,6 @@ INTEGER_MAX = 2**31 - 1
 # format: uri is an absolute URI: a scheme, a colon, then no whitespace. _absolute_uri also
 # checks it against RFC 3986.
 _URI = re.compile(r"[A-Za-z][A-Za-z0-9+.-]*:\S+")
-
-CODE_COVERAGE_BASIS = "Source lines; this system doesn't measure code coverage per session"
 
 # The nice-to-have requirements this deployment built, as TestRun's implemented_optional lists them.
 IMPLEMENTED_OPTIONAL = ("REQ-04", "REQ-05", "REQ-09", "REQ-17", "REQ-18", "REQ-20", "REQ-21")
@@ -127,15 +126,13 @@ def _duplicate(session_id: str) -> TracerError:
 
 
 def coverage_report(session_id: Any) -> dict[str, Any]:
-    """GET /test/report?session_id=: code coverage for a session (TEST-02).
-
-    Coverage isn't measured, so the counts are null and `basis` says why, as the spec allows.
-    """
+    """GET /test/report?session_id=: code coverage for a session (TEST-02), the source lines
+    its project calls have run since setup. Reading it changes no measurement."""
     _require_session_id(session_id)
     with transaction() as tx:
         load_session(tx, session_id)
-    unmeasured = {"covered": None, "total": None, "basis": CODE_COVERAGE_BASIS}
-    return {"session_id": session_id, "coverage": {"code": unmeasured}}
+        code = code_coverage.measure(tx, session_id)
+    return {"session_id": session_id, "coverage": {"code": code}}
 
 
 def _require_session_id(session_id: Any) -> None:

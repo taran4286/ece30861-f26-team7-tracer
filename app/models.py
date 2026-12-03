@@ -274,3 +274,16 @@ class AuditEntry(Base):
     # none_as_null: a Python None is stored as SQL NULL, not JSON null.
     before: Mapped[dict[str, Any] | None] = mapped_column(JSONB(none_as_null=True))
     after: Mapped[dict[str, Any]] = mapped_column(JSONB, nullable=False)
+
+
+class CoverageRecord(Base):
+    """Source lines a project call ran, for its session's code coverage (see code_coverage.py)."""
+
+    __tablename__ = "coverage_records"
+
+    seq: Mapped[int] = mapped_column(BigInteger, Identity(), primary_key=True)
+    session_id: Mapped[str] = mapped_column(
+        Text, ForeignKey("test_sessions.session_id"), nullable=False, index=True
+    )
+    # Line numbers by file path from the repo root: {"app/services/incidents.py": [41, 42]}.
+    lines: Mapped[dict[str, list[int]]] = mapped_column(JSONB, nullable=False)
