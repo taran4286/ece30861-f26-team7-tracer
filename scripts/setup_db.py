@@ -29,6 +29,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from app.db import Base  # noqa: E402
 from app.models import (  # noqa: E402
     AuditEntry,
+    CoverageRecord,
     Determination,
     Draft,
     Evidence,
@@ -52,6 +53,7 @@ GRANTS: dict[str, frozenset[str]] = {
     Draft.__tablename__: frozenset({"SELECT", "INSERT"}),
     IncidentGroup.__tablename__: frozenset({"SELECT", "INSERT"}),
     AuditEntry.__tablename__: frozenset({"SELECT", "INSERT"}),
+    CoverageRecord.__tablename__: frozenset({"SELECT", "INSERT"}),
 }
 
 # Column-level grants on top of GRANTS. The settings PATCH changes only these session

@@ -276,7 +276,7 @@ def test_setup_coverage_and_snapshot_match_the_spec():
     response = client.get("/system/test/report", params={"session_id": session_id})
     assert response.status_code == 200
     matches_spec("GET", "/test/report", response)
-    assert response.json()["coverage"]["code"]["covered"] is None
+    assert response.json()["coverage"]["code"]["covered"] == 0
 
     response = client.get(f"/system/test/report/{session_id}")
     assert response.status_code == 200
