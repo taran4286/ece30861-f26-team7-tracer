@@ -19,7 +19,7 @@ from app.models import CoverageRecord
 from app.services import control, deadlines
 from server import app as server_app
 from tester.spec import response_errors
-from tests.helpers import TEST_NOW, new_session
+from tests.helpers import TEST_NOW, new_session, table_counts
 
 client = TestClient(server_app)
 
@@ -111,10 +111,20 @@ def test_project_calls_count_toward_their_own_session_only():
             assert set(lines) <= measured[name]
 
 
+def rejected(response, status: int, code: str) -> None:
+    """The project Error, with no `field`: these rejections aren't about the body."""
+    assert response.status_code == status
+    assert response.json()["error"] == code
+    assert "field" not in response.json()
+
+
 def test_a_refused_call_counts_too():
     session_id = new_session()
-    response = create_incident(session_id, role="Board")
-    assert response.status_code == 403
+    before = table_counts()
+    rejected(create_incident(session_id, role="Board"), 403, "FORBIDDEN_ROLE")
+    assert table_counts() == before
+    # Its lines are stored apart from the service tables, and counted.
+    assert stored_rows(session_id)
     assert report(session_id)["covered"] > 0
 
 
@@ -132,7 +142,9 @@ def test_a_call_that_runs_no_new_lines_stores_nothing():
 
 def test_an_unknown_session_stores_nothing():
     session_id = f"pytest-unknown-{uuid.uuid4().hex}"
-    assert create_incident(session_id).status_code == 404
+    before = table_counts()
+    rejected(create_incident(session_id), 404, "NOT_FOUND")
+    assert table_counts() == before
     with transaction() as tx:
         count = tx.scalar(select(func.count()).select_from(CoverageRecord)
                           .where(CoverageRecord.session_id == session_id))
