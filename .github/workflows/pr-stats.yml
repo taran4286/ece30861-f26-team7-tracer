@@ -1,11 +1,14 @@
 name: PR stats
 
-# pull_request_target runs the workflow and script from main with a token that
-# can write issues, even for PRs from forks. The script only reads pull
-# requests through the API; never check out or run a PR's code here.
+# Privileged refreshes always execute the default branch's script. Review
+# events arrive through the read-only signal workflow, including fork reviews.
+# Never consume that run's artifacts or check out or execute PR code here.
 on:
-  pull_request_target:
-    types: [opened, closed, reopened]
+  workflow_run:
+    workflows: [PR stats review refresh]
+    types: [completed]
+  push:
+    branches: [main]
   workflow_dispatch:
 
 permissions:
