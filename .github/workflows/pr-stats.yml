@@ -4,8 +4,6 @@ name: PR stats
 # events arrive through the read-only signal workflow, including fork reviews.
 # Never consume that run's artifacts or check out or execute PR code here.
 on:
-  pull_request_target:
-    types: [opened, closed, reopened, synchronize]
   workflow_run:
     workflows: [PR stats review refresh]
     types: [completed]
