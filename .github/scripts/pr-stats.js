@@ -27,7 +27,7 @@ function parseCodeowners(text) {
 // match case-insensitively; PRs by anyone else aren't counted.
 function tally(pulls, owners, activity = new Map()) {
   const users = new Map(owners.map((login) => [login.toLowerCase(), {
-    login, raised: 0, merged: 0, reviewed: new Set(), contributed: new Set(),
+    login, raised: 0, merged: 0, reviewed: new Set(), contributed: new Set(), incompleteCommits: new Set(),
   }]));
   for (const pr of pulls) {
     const author = pr.user?.login?.toLowerCase();
@@ -36,7 +36,13 @@ function tally(pulls, owners, activity = new Map()) {
       user.raised += 1;
       if (pr.merged_at) user.merged += 1;
     }
-    const { reviews = [], commits = [] } = activity.get(pr.number) || {};
+    const { reviews = [], commits = [], commitAttributionIncomplete = false } = activity.get(pr.number) || {};
+    if (commitAttributionIncomplete) {
+      // Unknown authors beyond the cap could include any other codeowner.
+      for (const [login, owner] of users) {
+        if (login !== author) owner.incompleteCommits.add(pr.number);
+      }
+    }
     for (const review of reviews) {
       const login = review.user?.login?.toLowerCase();
       // Dismissed reviews still represent submitted work; pending drafts do not.
@@ -64,10 +70,12 @@ async function collectActivity(github, owner, repo, pulls) {
       const params = { owner, repo, pull_number: pr.number, per_page: 100 };
       const reviews = await github.paginate(github.rest.pulls.listReviews, params);
       const commits = await github.paginate(github.rest.pulls.listCommits, params);
-      // GitHub caps this endpoint at 250 commits. Do not publish potentially
-      // incomplete authorship counts if a PR reaches that boundary.
-      if (commits.length >= 250) throw new Error(`PR #${pr.number} reaches GitHub's 250-commit listing limit; contribution counts need another data source.`);
-      activity.set(pr.number, { reviews, commits });
+      // Keep confirmed authorship, but flag possible truncation rather than
+      // presenting it as complete or blocking unrelated columns forever.
+      activity.set(pr.number, {
+        reviews, commits,
+        ...(commits.length >= 250 ? { commitAttributionIncomplete: true } : {}),
+      });
     }
   }
   await Promise.all(Array.from({ length: Math.min(4, pulls.length) }, worker));
@@ -78,8 +86,9 @@ function render(users) {
   const ordered = [...users.values()]
     .sort((a, b) => b.raised - a.raised || b.merged - a.merged || a.login.localeCompare(b.login));
   const rows = ordered
-    .map((u) => `| ${u.login} | ${u.raised} | ${u.merged} | ${u.reviewed.size} | ${u.contributed.size} |`);
+    .map((u) => `| ${u.login} | ${u.raised} | ${u.merged} | ${u.reviewed.size} | ${u.incompleteCommits.size ? `At least ${u.contributed.size} (incomplete)` : u.contributed.size} |`);
   const references = (numbers) => [...numbers].sort((a, b) => a - b).map((n) => `#${n}`).join(', ') || 'None';
+  const capped = new Set(ordered.flatMap((u) => [...u.incompleteCommits]));
   return [
     MARKER,
     'GitHub activity per codeowner, rebuilt by the `PR stats` workflow. Edits to this issue are overwritten.',
@@ -87,6 +96,10 @@ function render(users) {
     '| Codeowner | PRs opened | Authored PRs merged | Other PRs reviewed | Other PRs contributed commits to |',
     '| --- | ---: | ---: | ---: | ---: |',
     ...rows,
+    ...(capped.size ? [
+      '',
+      `**Incomplete commit attribution:** ${references(capped)} reached GitHub's 250-commit listing limit. Affected counts are lower bounds, not complete totals. Authored-PR and review counts still update normally. Inspect the full history of those PRs to attribute any unlisted commits.`,
+    ] : []),
     '',
     'Each review/contribution column counts distinct PRs authored by someone else, once per person per column. Columns overlap and must not be added into a score.',
     '',
@@ -99,7 +112,7 @@ function render(users) {
     '<details>',
     '<summary>PRs included in the review and commit-contribution counts</summary>',
     '',
-    ...ordered.map((u) => `- **${u.login}** — reviewed: ${references(u.reviewed)}; contributed commits: ${references(u.contributed)}.`),
+    ...ordered.map((u) => `- **${u.login}** — reviewed: ${references(u.reviewed)}; contributed commits: ${references(u.contributed)}.${u.incompleteCommits.size ? ` Commit attribution may be incomplete for ${references(u.incompleteCommits)}.` : ''}`),
     '',
     '</details>',
   ].join('\n');

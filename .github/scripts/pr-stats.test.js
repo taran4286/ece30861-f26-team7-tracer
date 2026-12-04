@@ -89,15 +89,30 @@ test('an activity API failure prevents any issue creation or update', async () =
   assert.equal(writes, 0);
 });
 
-test('refuses potentially truncated commit lists instead of publishing partial counts', async () => {
+test('a capped PR preserves known activity and does not stop other PRs being collected', async () => {
   const github = {
     rest: { pulls: { listReviews: 'reviews', listCommits: 'commits' } },
-    paginate: async (route) => route === 'reviews' ? [] : Array.from({ length: 250 }, () => commit('Alice')),
+    paginate: async (route, { pull_number }) => route === 'reviews' ? [submitted('Alice')]
+      : Array.from({ length: pull_number === 7 ? 250 : 1 }, () => commit('Alice')),
   };
-  await assert.rejects(stats.collectActivity(github, 'owner', 'repo', [{ number: 7 }]), /250-commit listing limit/);
+  const pulls = [{ number: 7, user: { login: 'Bob' }, merged_at: '2026-12-04' },
+    { number: 8, user: { login: 'Bob' } }];
+  const activity = await stats.collectActivity(github, 'owner', 'repo', pulls);
+  assert.equal(activity.size, 2);
+  assert.equal(activity.get(7).commitAttributionIncomplete, true);
+  assert.equal(activity.get(7).commits.length, 250);
+  assert.equal(activity.get(8).commitAttributionIncomplete, undefined);
+  const users = stats.tally(pulls, ['Alice', 'Bob'], activity);
+  assert.deepEqual([...users.get('alice').incompleteCommits], [7]);
+  assert.deepEqual([...users.get('alice').contributed], [7, 8]);
+  assert.equal(users.get('bob').incompleteCommits.size, 0);
+  const body = stats.render(users);
+  assert.match(body, /\| Alice \| 0 \| 0 \| 2 \| At least 2 \(incomplete\) \|/);
+  assert.match(body, /\| Bob \| 2 \| 1 \| 0 \| 0 \|/);
+  assert.match(body, /Incomplete commit attribution:\*\* #7/);
 });
 
-test('updates the existing stats issue with collected activity', async () => {
+test('updates the existing stats issue even when a PR reaches the commit cap', async () => {
   let updated;
   const github = {
     rest: {
@@ -106,11 +121,12 @@ test('updates the existing stats issue with collected activity', async () => {
     },
     paginate: async (route) => ({
       pulls: [{ number: 7, user: { login: 'someone-else' } }],
-      reviews: [submitted('OlesiaLaz')], commits: [commit('OlesiaLaz')],
+      reviews: [submitted('OlesiaLaz')], commits: Array.from({ length: 250 }, () => commit('OlesiaLaz')),
       issues: [{ number: 12, body: '<!-- pr-stats -->\nold counts' }],
     })[route],
   };
   await stats({ github, context: { repo: { owner: 'owner', repo: 'repo' } }, core: { info() {} } });
   assert.equal(updated.issue_number, 12);
-  assert.match(updated.body, /\| OlesiaLaz \| 0 \| 0 \| 1 \| 1 \|/);
+  assert.match(updated.body, /\| OlesiaLaz \| 0 \| 0 \| 1 \| At least 1 \(incomplete\) \|/);
+  assert.match(updated.body, /reached GitHub's 250-commit listing limit/);
 });
