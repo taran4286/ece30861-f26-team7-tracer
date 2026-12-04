@@ -1,0 +1,18 @@
+name: PR stats review refresh
+
+# Fork review events have read-only tokens. This job only signals completion;
+# pr-stats.yml then rebuilds the issue using trusted default-branch code.
+on:
+  pull_request_review:
+    types: [submitted, dismissed]
+
+permissions:
+  contents: read
+
+jobs:
+  signal:
+    name: Signal review activity
+    runs-on: ubuntu-latest
+    steps:
+      - name: Complete read-only signal
+        run: echo "Review activity is ready for the stats refresh."
