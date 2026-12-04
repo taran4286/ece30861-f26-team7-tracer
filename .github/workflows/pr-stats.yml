@@ -5,7 +5,11 @@ name: PR stats
 # requests through the API; never check out or run a PR's code here.
 on:
   pull_request_target:
-    types: [opened, closed, reopened]
+    types: [opened, closed, reopened, synchronize]
+  pull_request_review:
+    types: [submitted, dismissed]
+  push:
+    branches: [main]
   workflow_dispatch:
 
 permissions:
