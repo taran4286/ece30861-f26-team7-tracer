@@ -7,6 +7,7 @@ from fastapi import Request
 from fastapi.concurrency import run_in_threadpool
 from fastapi.responses import JSONResponse
 
+from app import code_coverage
 from app.errors import ErrorCode, TracerError
 from app.roles import Role
 
@@ -52,10 +53,22 @@ async def call(
 ) -> JSONResponse:
     """Check the identity headers, then run the blocking service in the thread pool.
 
-    A TracerError from either reaches the app's handler, which answers with error_response().
+    The lines the service runs count toward the X-Test-Run session's code coverage, stored
+    before its result or TracerError is answered. A TracerError from either step reaches the
+    app's handler, which answers with error_response().
     """
     who = identity(request)
-    return JSONResponse(await run_in_threadpool(service, *args, **who), status_code=status)
+    recorded = code_coverage.Recording(who["session_id"])
+    try:
+        with code_coverage.recording(recorded):
+            result = await run_in_threadpool(service, *args, **who)
+    except TracerError:
+        await run_in_threadpool(code_coverage.save, recorded)
+        raise
+    # Any other fault, such as an unreachable database, skips the save, which would most
+    # likely wait on the same database.
+    await run_in_threadpool(code_coverage.save, recorded)
+    return JSONResponse(result, status_code=status)
 
 
 def error_response(error: TracerError, headers: dict[str, str] | None = None) -> JSONResponse:

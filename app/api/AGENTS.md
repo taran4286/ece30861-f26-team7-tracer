@@ -9,7 +9,7 @@ The system's web layer. `server.py` mounts `system_app` at `/system`, so every p
 | `__init__.py` | `system_app`: the status page, `/health` and the `database_ok()` check both use, the `TracerError` handler, the four routers below, then the 501 catch-all |
 | `pages.py` | The status page: `render()`, `operations()` read from `system-openapi.yaml` and `STATUS` (how each operation in that file is answered: built, or 405 by design). `SPEC_LINK` points at the file on GitHub's `main`, not the deployed copy |
 | `dashboard.py` | The dashboard: its route, `NOTICES` (each flag's text and color, most urgent first) and the HTML, built from `control.snapshot` |
-| `calls.py` | `identity()` (the header checks), `read_body()`, `call()` (headers, then the service in the thread pool) and `error_response()` (the Error body) |
+| `calls.py` | `identity()` (the header checks), `read_body()`, `call()` (headers, then the service in the thread pool, recording its code coverage) and `error_response()` (the Error body) |
 | `control.py` | The test-control routes, answering errors as `{message, source}` |
 | `routes.py` | The project operations, one route per service operation |
 | `stubs.py` | The 405 routes, through `services/placeholders.py` |
@@ -22,7 +22,7 @@ The system's web layer. `server.py` mounts `system_app` at `/system`, so every p
 | `GET /dashboard?session_id=` | 200 HTML dashboard: the session's test date with a form to change it, its registrant type and at-risk threshold, and its incidents, most urgent first, with state, required form, due date, notices, filings and version. No `session_id` gives only the session form; an unknown session is a 404 page and an unreachable database a 503 page |
 | `GET /health` | 200 `{"status": "ok", "database": "ok"}` after a `SELECT 1` through `get_engine()`; 503 `{"status": "unavailable", "database": "unavailable"}` when a setting is missing or invalid (such as no `DATABASE_URL` on a preview), the URL names a driver we don't install (a bare `postgresql://` scheme), or the database can't be reached |
 | `POST /test/setup` | 201 `{session_id}` from `control.setup_session` |
-| `GET /test/report?session_id=` | 200 coverage from `control.coverage_report` |
+| `GET /test/report?session_id=` | 200 code coverage from `control.coverage_report` |
 | `GET /test/report/{run_id}` | 200 snapshot from `control.snapshot` |
 | `PATCH /test/sessions/{session_id}/settings` | 200 TestRun from `control.update_settings`, given the path ID and `read_body()`'s result |
 | `POST /incidents`, `GET /incidents/{incident_id}`, `POST …/evidence/import`, `PATCH …/evidence/{evidence_id}`, `POST …/determination`, `POST …/transitions`, `GET …/audit` | The service's result: 201 for create and import, 200 for the rest |
@@ -39,6 +39,7 @@ The system's web layer. `server.py` mounts `system_app` at `/system`, so every p
 ## Rules
 
 - Every project route goes through `calls.call()`. It checks the identity headers before any database access, then runs the service in FastAPI's thread pool, since services block on the database. The service checks the session and everything after it.
+- `call()` runs the service inside `code_coverage.recording()` for the `X-Test-Run` session, then saves the recorded lines with `code_coverage.save()` before answering, both after a result and after a `TracerError` (`app/AGENTS.md`, "Code coverage"). A header error comes before the recording, so it records and stores nothing. Any other exception from the service, such as an unreachable database, skips the save, which would most likely wait on the same database.
 - `identity()` checks `X-User-Id`, `X-User-Role`, then `X-Test-Run`, and answers the first bad one with 400 `VALIDATION_ERROR` and `field` set to the header name. `X-User-Id` and `X-Test-Run` must be present and not blank (a whitespace-only value is a 400, while a value with surrounding spaces is passed on unchanged); `X-User-Role` must equal a `Role` value exactly, case included. Test-control routes take no identity headers.
 - Read bodies with `read_body()`, never a pydantic request model. A body that isn't JSON (or no body) becomes `None`, which the service rejects at its body step (in a project operation, after the 404 checks); FastAPI's own 422 would come too early in the error order.
 - A `TracerError` from a project route reaches the app's handler, which answers with `error_response()`: `{error, message, field}` with the status from `errors.HTTP_STATUS`, and `field` left out when it has no value. An optional safe `detail` explains an explicit daily drafting quota; the 503 status and `Drafting unavailable` message stay as specified.
