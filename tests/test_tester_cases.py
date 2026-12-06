@@ -1,5 +1,6 @@
 """The tester's cross-team cases, run against the in-memory system in fake_system.py."""
 
+import threading
 import time
 from datetime import UTC, date, datetime, timedelta
 from email.utils import formatdate
@@ -10,7 +11,7 @@ from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
 from tester import business_days, model_coverage, stub
-from tester.cases import SETUP_TEST_NOW, STATES, clock_problems, name, planned
+from tester.cases import CREATE_WORKERS, SETUP_TEST_NOW, STATES, ac01, clock_problems, name, planned
 from tester.client import Reply, Target
 from tester.spec import response_errors, schema_errors
 from tester.suite import Fail, run_cases
@@ -124,6 +125,64 @@ def conforming(conforming_system) -> dict[str, dict]:
 
 def test_a_conforming_system_passes_every_case(conforming):
     assert {t: r["message"] for t, r in conforming.items() if r["outcome"] != "pass"} == {}
+
+
+def test_the_hundred_independent_creates_overlap_with_bounded_concurrency():
+    class ConcurrentCreates:
+        def __init__(self, http):
+            self.http = http
+            self.lock = threading.Lock()
+            self.ready = threading.Event()
+            self.active = self.peak = self.sent = 0
+
+        def request(self, method, url, **kwargs):
+            if method != "POST" or url != "/incidents" or kwargs["headers"].get("X-User-Role") != "Responder":
+                return self.http.request(method, url, **kwargs)
+            with self.lock:
+                self.active += 1
+                self.sent += 1
+                self.peak = max(self.peak, self.active)
+                if self.active == CREATE_WORKERS:
+                    self.ready.set()
+            # A sequential regression fails the peak assertion without waiting
+            # once per request: the first wait releases everyone after its timeout.
+            if not self.ready.wait(1):
+                self.ready.set()
+            try:
+                return self.http.request(method, url, **kwargs)
+            finally:
+                with self.lock:
+                    self.active -= 1
+
+    wrappers = []
+    def wrap(http):
+        wrapper = ConcurrentCreates(http)
+        wrappers.append(wrapper)
+        return wrapper
+
+    results = run_against(FakeSystem(), "AC-01", wrap=wrap)
+    assert {k: r["message"] for k, r in results.items() if r["outcome"] != "pass"} == {}
+    assert wrappers[0].sent == 100
+    assert wrappers[0].peak == CREATE_WORKERS
+    assert wrappers[0].active == 0
+
+
+def test_queued_creates_stop_at_the_target_deadline_without_skipping_the_cutoff():
+    sent = []
+    def reply(request):
+        sent.append(request)
+        target.deadline = time.monotonic() - 1
+        return httpx2.Response(201, json={})
+
+    with httpx2.Client(base_url="http://target/system", transport=httpx2.MockTransport(reply)) as http:
+        target = Target(http, "run-1", deadline=time.monotonic() + 30)
+        batch = [case for case in ac01() if case[0] in {
+            "AC-01-100-creates", "AC-01-distinct-ids", "AC-01-stored-as-sent"}]
+        results = run_cases(batch, target)
+    assert 1 <= len(sent) <= CREATE_WORKERS
+    assert target.stopped
+    assert results[0]["outcome"] == "error" and results[0]["source"] == "tester"
+    assert [r["outcome"] for r in results[1:]] == ["skip", "skip"]
 
 
 def test_every_result_is_a_valid_test_result(conforming):

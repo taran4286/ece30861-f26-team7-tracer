@@ -33,6 +33,8 @@ What each file covers, the shared helpers, and how the suite runs. Service tests
 
 ## Running
 
+`test_tester_cases.py` also checks that AC-01's 100 creations overlap within the four-worker bound and that queued requests stop at the target deadline, producing an error followed by skips.
+
 - Run `pytest` from the repo root after local setup steps 1 to 5. `pyproject.toml` puts the root on the import path, so tests can import `server` and `tests.helpers`.
 - Tests use the real local database as `tracer_app`, through `DATABASE_URL` in `.env`, and the tester's storage tests connect as `tracer_tester`, through `TESTER_DATABASE_URL`. Nothing is skipped without a database: every test that stores a session or reaches storage errors or fails. Only `test_tester_cases.py` and the tests that don't touch storage pass without it.
 - FastAPI's `TestClient` needs `httpx2`, a project dependency because the tester uses it too.

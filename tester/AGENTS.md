@@ -75,6 +75,8 @@ Sessions and reports live in Postgres, in the `tester_sessions` table, reached a
 
 `cases.planned()` lists every case in run order. `runner.run_session` runs them against a prepared session, and `tests/test_tester_cases.py` runs them against `tests/fake_system.py`.
 
+AC-01 sends its 100 independent creations with at most `CREATE_WORKERS` (4) requests in flight. Each reply stays paired with its input, and the batch finishes before checking distinct IDs and stored data. Every request still uses the shared deadline through `Run.call`; other cases and dependent workflow steps remain sequential.
+
 | Module | Does |
 | --- | --- |
 | `client.py` | `Target`: sends a call to the target's base URL with `X-Test-Run`, `X-User-Id` and `X-User-Role` and a 10 s timeout, no retry, and checks the reply against the spec. `X-Test-Run` is the run's session unless the call names another (`session=`). It records each (method, template) it sends in `called`, refuses calls after its deadline with `Stopped`, and asks for the session's coverage report with `coverage()`. Its test-control calls, which carry no identity headers, are `snapshot()`, `settings()` (`PATCH /test/sessions/{session_id}/settings`) and `setup()` (`POST /test/setup`, with the 20 s setup timeout). Each `Reply` carries `sent_at` and `received_at`, the tester's UTC clock just before and after the call. `Actor` holds the identity headers |
