@@ -8,7 +8,6 @@ fields come from system-openapi.yaml, and expected due dates from the tester's o
 
 import json
 from collections.abc import Callable, Iterator
-from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager
 from dataclasses import dataclass
 from datetime import date, datetime, timedelta
@@ -2164,20 +2163,13 @@ def ac18() -> list[Case]:
 
 # AC-01 (REQ-01): 100 creates get distinct IDs and are stored as sent, in UnderAssessment.
 # It runs last so its incidents don't enlarge every earlier snapshot.
-CREATE_WORKERS = 4
 
 
 def ac01() -> list[Case]:
     def creates(run: Run) -> list[tuple[dict, Reply]]:
         def build() -> list[tuple[dict, Reply]]:
-            def send(body: dict) -> tuple[dict, Reply]:
-                return body, run.call("POST", INCIDENTS, RESPONDER, json=body)
-
-            # These creates share no incident or ordering dependency. Limit in-flight
-            # requests, keep each reply paired with its input, and wait before the
-            # distinct-ID and stored-data checks. Run.call still enforces the deadline.
-            with ThreadPoolExecutor(max_workers=CREATE_WORKERS) as pool:
-                return list(pool.map(send, map(incident_body, range(100))))
+            return [(body, run.call("POST", INCIDENTS, RESPONDER, json=body))
+                    for body in map(incident_body, range(100))]
         return run.once("ac01", build)
 
     def created(run: Run) -> list[tuple[dict, dict]]:
