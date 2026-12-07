@@ -27,6 +27,7 @@ from tester import db as tester_db
 from tester import pages as tester_pages
 from tester import public_url
 from tester.cases import planned
+from tester.client import CALL_TIMEOUT, Stopped, Target
 from tester.models import RunStatus, StoredSession
 from tester.runner import report_problems
 from tester.sessions import ControlError, create_session, finish_run, get_report, start_run
@@ -562,6 +563,24 @@ def test_the_run_budget_counts_time_spent_before_the_first_call(fake, ac08_only,
     first = report_of(session_id)["results"][0]
     assert (first["outcome"], first["source"]) == ("error", "tester")
     assert "10 s timeout would run past" in first["message"]
+
+
+def test_a_call_is_sent_only_if_its_whole_timeout_fits_before_the_deadline():
+    timeouts = []
+
+    class Recorded:
+        def request(self, method, url, **kwargs):
+            timeouts.append(kwargs["timeout"])
+            return httpx2.Response(204)
+
+    # 15 s left: a 10 s project or test-control call fits, a 20 s setup call doesn't.
+    target = Target(Recorded(), "run-1", deadline=time.monotonic() + 15)
+    target.snapshot()
+    assert not target.stopped
+    with pytest.raises(Stopped, match="20 s timeout would run past"):
+        target.setup("run-1-fpi", {})
+    assert target.stopped
+    assert timeouts == [CALL_TIMEOUT]
 
 
 def test_a_run_whose_coverage_report_gets_no_answer_still_finishes(ac08_only, monkeypatch):
