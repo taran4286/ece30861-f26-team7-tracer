@@ -21,9 +21,9 @@ from tester.spec import operation_tags, report_errors, schema_errors, tags
 from tester.suite import Case, run_cases
 
 # The pod's proposed limits (Tester API description): setup waits up to SETUP_TIMEOUT_SECONDS
-# (20 s) for the target, and a run has 130 s, so it starts no new call after 105 s. That leaves
-# room for the last call, the coverage request and storing the report.
-CALL_CUTOFF_SECONDS = 105.0
+# (20 s) for the target, and a run has 130 s, so it starts no new call after 107.5 s. That leaves
+# 10 s for the last project call, 10 s for the coverage request and 2.5 s to store the report.
+CALL_CUTOFF_SECONDS = 107.5
 
 
 def client_for(target_url: str) -> httpx2.Client:
