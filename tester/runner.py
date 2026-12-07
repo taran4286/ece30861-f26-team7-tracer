@@ -14,16 +14,20 @@ import httpx2
 
 from tester import model_coverage
 from tester.cases import planned
-from tester.client import SETUP_TIMEOUT_SECONDS, Target, TargetError
+from tester.client import CALL_TIMEOUT, SETUP_TIMEOUT_SECONDS, Target, TargetError
 from tester.config import DEFAULT_OWN_SYSTEM_URL, get_tester_settings
 from tester.sessions import ControlError, create_session, finish_run, start_run
 from tester.spec import operation_tags, report_errors, schema_errors, tags
 from tester.suite import Case, run_cases
 
 # The pod's proposed limits (Tester API description): setup waits up to SETUP_TIMEOUT_SECONDS
-# (20 s) for the target, and a run has 130 s, so it starts no new call after 107.5 s. That leaves
-# 10 s for the last project call, 10 s for the coverage request and 2.5 s to store the report.
-CALL_CUTOFF_SECONDS = 107.5
+# (20 s) for the target, and a run has 130 s, counted from when the run request arrives.
+RUN_LIMIT_SECONDS = 130.0
+# Kept back from the run limit for the coverage request (its 10 s timeout) and storing the report.
+REPORT_RESERVE_SECONDS = CALL_TIMEOUT + 2.5
+# Every call must end, its whole timeout included, this long after the run starts: a 10 s project
+# call can start until 107.5 s and a 20 s setup call until 97.5 s.
+CALL_BUDGET_SECONDS = RUN_LIMIT_SECONDS - REPORT_RESERVE_SECONDS
 
 
 def client_for(target_url: str) -> httpx2.Client:
@@ -99,6 +103,8 @@ def run_session(session_id: str, tester_url: str | None = None) -> dict[str, Any
     runs, and 500 once the run is aborted: by the deadline, by an invalid report, or by a fault
     in the tester. An aborted run's report is stored first.
     """
+    # The run limit counts from the request, so the budget starts before planning and storage.
+    started = time.monotonic()
     # Planned before the run starts: planning reads the fixture files, and if that fails the
     # session stays ready instead of running.
     cases = planned()
@@ -110,7 +116,7 @@ def run_session(session_id: str, tester_url: str | None = None) -> dict[str, Any
         if self_test:
             model_coverage.validate_mapping([test_id for test_id, _ in cases])
         with client_for(target_url) as http:
-            target = Target(http, session_id, deadline=time.monotonic() + CALL_CUTOFF_SECONDS)
+            target = Target(http, session_id, deadline=started + CALL_BUDGET_SECONDS)
             results = run_cases(cases, target, tester_url)
             report = {
                 "session_id": session_id,
@@ -136,7 +142,8 @@ def run_session(session_id: str, tester_url: str | None = None) -> dict[str, Any
         raise ControlError(500, f"The suite report is invalid, so the run is aborted: {problems[0]}")
     if target.stopped:
         raise ControlError(
-            500, f"The run reached its {CALL_CUTOFF_SECONDS:g} s limit; its partial report is stored"
+            500, f"The run ran out of time for calls within its {RUN_LIMIT_SECONDS:g} s limit; "
+            "its partial report is stored"
         )
     return report
 

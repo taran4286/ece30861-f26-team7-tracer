@@ -11,7 +11,7 @@ from fastapi.testclient import TestClient
 
 from tester import business_days, model_coverage, stub
 from tester.cases import SETUP_TEST_NOW, STATES, clock_problems, name, planned
-from tester.client import Reply, Target
+from tester.client import CALL_TIMEOUT, Reply, Stopped, Target
 from tester.spec import response_errors, schema_errors
 from tester.suite import Fail, run_cases
 from tests.fake_system import FakeSystem
@@ -576,6 +576,24 @@ def test_a_failed_setup_fails_every_case_that_needs_it():
     results = run_cases(cases, Target(httpx2.Client(), "run-1"))
     assert [r["outcome"] for r in results] == ["fail", "fail"]
     assert all(r["message"].startswith("Setup failed: POST /incidents") for r in results)
+
+
+def test_a_call_is_sent_only_if_its_whole_timeout_fits_before_the_deadline():
+    timeouts = []
+
+    class Recorded:
+        def request(self, method, url, **kwargs):
+            timeouts.append(kwargs["timeout"])
+            return httpx2.Response(204)
+
+    # 15 s left: a 10 s project or test-control call fits, a 20 s setup call doesn't.
+    target = Target(Recorded(), "run-1", deadline=time.monotonic() + 15)
+    target.snapshot()
+    assert not target.stopped
+    with pytest.raises(Stopped, match="20 s timeout would run past"):
+        target.setup("run-1-fpi", {})
+    assert target.stopped
+    assert timeouts == [CALL_TIMEOUT]
 
 
 def test_a_tester_fault_is_an_error_from_the_tester():

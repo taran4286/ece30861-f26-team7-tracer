@@ -4,6 +4,7 @@ rule that tester/ never imports app."""
 import ast
 import html
 import threading
+import time
 import uuid
 from collections.abc import Callable
 from pathlib import Path
@@ -536,7 +537,7 @@ def test_run_rejects_an_unknown_session():
 
 
 def test_a_run_past_its_deadline_is_aborted_with_its_partial_report(fake, ac08_only, monkeypatch):
-    monkeypatch.setattr("tester.runner.CALL_CUTOFF_SECONDS", 0)
+    monkeypatch.setattr("tester.runner.CALL_BUDGET_SECONDS", 0)
     session_id = setup_session()
     response = run(session_id)
     assert response.status_code == 500
@@ -545,6 +546,22 @@ def test_a_run_past_its_deadline_is_aborted_with_its_partial_report(fake, ac08_o
     first, *rest = report_of(session_id)["results"]
     assert (first["outcome"], first["source"]) == ("error", "tester")
     assert [r["outcome"] for r in rest] == ["skip"] * (len(ac08_only) - 1)
+
+
+def test_the_run_budget_counts_time_spent_before_the_first_call(fake, ac08_only, monkeypatch):
+    # A 10.5 s budget fits a first 10 s call only if the 1 s of planning isn't counted.
+    monkeypatch.setattr("tester.runner.CALL_BUDGET_SECONDS", 10.5)
+
+    def slow_planning():
+        time.sleep(1)
+        return ac08_only
+
+    monkeypatch.setattr("tester.runner.planned", slow_planning)
+    session_id = setup_session()
+    assert run(session_id).status_code == 500
+    first = report_of(session_id)["results"][0]
+    assert (first["outcome"], first["source"]) == ("error", "tester")
+    assert "10 s timeout would run past" in first["message"]
 
 
 def test_a_run_whose_coverage_report_gets_no_answer_still_finishes(ac08_only, monkeypatch):

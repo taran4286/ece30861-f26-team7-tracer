@@ -65,7 +65,8 @@ class Target:
 
     `http` is an httpx2 client whose base URL is the system base URL. Every reply is
     checked against the spec's schema for its operation and status. `deadline` is a
-    `time.monotonic()` value after which `call` sends nothing; `called` records each
+    `time.monotonic()` value by which every call must end, its whole timeout included, so `call`
+    sends nothing whose timeout would run past it; `called` records each
     (method, template) sent, for component coverage. `session_id` is the run's session; a
     call can name another session the run prepared with `setup`.
     """
@@ -91,12 +92,13 @@ class Target:
         """Send one call; `template` is the spec path, filled from `path`.
 
         A project call's X-Test-Run is `session`, or the run's session when it's None. Raises
-        Stopped once the deadline has passed, and TargetError("communication") when no response
-        arrives.
+        Stopped when the call's timeout would end past the deadline, and
+        TargetError("communication") when no response arrives.
         """
-        if self.deadline is not None and time.monotonic() >= self.deadline:
+        if self.deadline is not None and time.monotonic() + timeout > self.deadline:
             self.stopped = True
-            raise Stopped(f"{method} {template} wasn't sent: the run reached its time limit")
+            raise Stopped(f"{method} {template} wasn't sent: its {timeout:g} s timeout would run "
+                          "past the run's time limit")
         return self._send(method, template, actor, json=json, path=path, session=session,
                           timeout=timeout)
 

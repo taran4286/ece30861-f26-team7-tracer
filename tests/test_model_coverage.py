@@ -189,7 +189,7 @@ def test_cross_report_omits_model_without_loading_our_mapping(small_self_suite, 
 
 
 def test_deadline_abort_keeps_partial_self_coverage(small_self_suite, monkeypatch):
-    monkeypatch.setattr(runner, "CALL_CUTOFF_SECONDS", 0)
+    monkeypatch.setattr(runner, "CALL_BUDGET_SECONDS", 0)
     sid, response = start_and_run(small_self_suite)
     assert response.status_code == 500
     body = small_self_suite.get("/tester/test/report", params={"session_id": sid}).json()
