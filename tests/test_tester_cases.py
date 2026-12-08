@@ -1,5 +1,6 @@
 """The tester's cross-team cases, run against the in-memory system in fake_system.py."""
 
+import threading
 import time
 from datetime import UTC, date, datetime, timedelta
 from email.utils import formatdate
@@ -10,7 +11,7 @@ from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
 from tester import business_days, model_coverage, stub
-from tester.cases import SETUP_TEST_NOW, STATES, clock_problems, name, planned
+from tester.cases import SETUP_TEST_NOW, STATES, clock_problems, incident_body, name, planned
 from tester.client import Reply, Target
 from tester.spec import response_errors, schema_errors
 from tester.suite import Fail, run_cases
@@ -124,6 +125,27 @@ def conforming(conforming_system) -> dict[str, dict]:
 
 def test_a_conforming_system_passes_every_case(conforming):
     assert {t: r["message"] for t, r in conforming.items() if r["outcome"] != "pass"} == {}
+
+
+def test_ac01_sends_all_hundred_creates_in_order_on_the_calling_thread():
+    sent = []
+    caller = threading.get_ident()
+
+    class SequentialCreates:
+        def __init__(self, http):
+            self.http = http
+
+        def request(self, method, url, **kwargs):
+            if method == "POST" and url == "/incidents" and kwargs["headers"].get("X-User-Role") == "Responder":
+                # Worker threads would violate this assertion even if their requests
+                # happened to finish in order during this particular run.
+                assert threading.get_ident() == caller
+                sent.append(kwargs["json"])
+            return self.http.request(method, url, **kwargs)
+
+    results = run_against(FakeSystem(), "AC-01", wrap=SequentialCreates)
+    assert sent == [incident_body(n) for n in range(100)]
+    assert all(result["outcome"] == "pass" for result in results.values())
 
 
 def test_every_result_is_a_valid_test_result(conforming):

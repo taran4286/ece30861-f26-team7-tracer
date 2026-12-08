@@ -3,8 +3,8 @@
 from collections.abc import Sequence
 from typing import Any
 
-from sqlalchemy import select
-from sqlalchemy.orm import Session
+from sqlalchemy import and_, func, or_, select
+from sqlalchemy.orm import Session, aliased
 
 from app.audit import audit
 from app.clock import today
@@ -112,19 +112,39 @@ def incident_to_dict(tx: Session, incident: Incident) -> dict[str, Any]:
 
 
 def incidents_to_dicts(tx: Session, incidents: Sequence[Incident]) -> list[dict[str, Any]]:
-    """Build many incidents with one query each for determinations, evidence and filings."""
+    """Build incidents with two related-data reads, regardless of the incident count."""
     ids = [incident.incident_id for incident in incidents]
-    determinations = {
-        row.incident_id: row
-        for row in tx.scalars(select(Determination).where(Determination.incident_id.in_(ids)))
-    }
+    if not ids:
+        return []
+    determinations: dict[str, Determination] = {}
     evidence: dict[str, list[Evidence]] = {incident_id: [] for incident_id in ids}
-    for item in tx.scalars(
-        select(Evidence)
-        .where(Evidence.incident_id.in_(ids))
-        .order_by(Evidence.imported_at, Evidence.evidence_id)
+    # Return the determination only beside the first evidence item (or no evidence).
+    # Otherwise its potentially long evidence_refs list would repeat for every item.
+    evidence_rows = select(
+        Evidence,
+        func.row_number().over(
+            partition_by=Evidence.incident_id,
+            order_by=(Evidence.imported_at, Evidence.evidence_id),
+        ).label("position"),
+    ).where(Evidence.incident_id.in_(ids)).subquery()
+    evidence_item = aliased(Evidence, evidence_rows)
+    # Outer joins retain either kind of missing data. Filings stay separate: joining
+    # two collections would multiply evidence by filings instead of saving work.
+    for incident_id, determination, item in tx.execute(
+        select(Incident.incident_id, Determination, evidence_item)
+        .select_from(Incident)
+        .outerjoin(evidence_item, evidence_item.incident_id == Incident.incident_id)
+        .outerjoin(Determination, and_(
+            Determination.incident_id == Incident.incident_id,
+            or_(evidence_rows.c.position == 1, evidence_item.evidence_id.is_(None)),
+        ))
+        .where(Incident.incident_id.in_(ids))
+        .order_by(evidence_item.imported_at, evidence_item.evidence_id)
     ):
-        evidence[item.incident_id].append(item)
+        if determination is not None:
+            determinations[incident_id] = determination
+        if item is not None:
+            evidence[incident_id].append(item)
     filings: dict[str, list[Filing]] = {incident_id: [] for incident_id in ids}
     for filing in tx.scalars(
         select(Filing).where(Filing.incident_id.in_(ids)).order_by(Filing.seq)
