@@ -1,11 +1,16 @@
 """HTTP access to one target system for one test session."""
 
+import ssl
 import time
+from collections.abc import Iterable, Iterator
+from contextlib import contextmanager
+from contextvars import ContextVar
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from typing import Any
 from urllib.parse import quote, urlencode
 
+import httpcore2
 import httpx2
 
 from tester.spec import response_errors
@@ -15,6 +20,89 @@ from tester.spec import response_errors
 CALL_TIMEOUT = 10.0
 SETUP_TIMEOUT_SECONDS = 20.0
 NO_BODY = object()
+
+# When the call being made must end, connection to last byte, as a time.monotonic() value.
+# httpx2's timeouts bound each connect, write and read separately, so a target sending a byte
+# now and then never trips them; deadline_transport's network layer holds them all to this.
+_CALL_DEADLINE: ContextVar[float | None] = ContextVar("call_deadline", default=None)
+
+
+@contextmanager
+def call_deadline(seconds: float) -> Iterator[None]:
+    """Calls made inside, through a deadline_transport, must end within `seconds`."""
+    token = _CALL_DEADLINE.set(time.monotonic() + seconds)
+    try:
+        yield
+    finally:
+        _CALL_DEADLINE.reset(token)
+
+
+def _time_left(timeout: float | None, error: type[httpcore2.TimeoutException]) -> float | None:
+    """`timeout` cut to the time left before the call's deadline; `error` once none is left."""
+    deadline = _CALL_DEADLINE.get()
+    if deadline is None:
+        return timeout
+    left = deadline - time.monotonic()
+    if left <= 0:
+        raise error("the call's deadline passed")
+    return left if timeout is None else min(timeout, left)
+
+
+class _DeadlineStream(httpcore2.NetworkStream):
+    """A connection whose every read, write and TLS handshake ends by the call's deadline."""
+
+    def __init__(self, stream: httpcore2.NetworkStream):
+        self._stream = stream
+
+    def read(self, max_bytes: int, timeout: float | None = None) -> bytes:
+        return self._stream.read(max_bytes, _time_left(timeout, httpcore2.ReadTimeout))
+
+    def write(self, buffer: bytes, timeout: float | None = None) -> None:
+        self._stream.write(buffer, _time_left(timeout, httpcore2.WriteTimeout))
+
+    def close(self) -> None:
+        self._stream.close()
+
+    def start_tls(self, ssl_context: ssl.SSLContext, server_hostname: str | None = None,
+                  timeout: float | None = None) -> httpcore2.NetworkStream:
+        return _DeadlineStream(self._stream.start_tls(
+            ssl_context, server_hostname, _time_left(timeout, httpcore2.ConnectTimeout)))
+
+    def get_extra_info(self, info: str) -> Any:
+        return self._stream.get_extra_info(info)
+
+
+class _DeadlineBackend(httpcore2.NetworkBackend):
+    """Opens connections by the call's deadline and wraps them in _DeadlineStream."""
+
+    def __init__(self, backend: httpcore2.NetworkBackend):
+        self._backend = backend
+
+    def connect_tcp(self, host: str, port: int, timeout: float | None = None,
+                    local_address: str | None = None,
+                    socket_options: Iterable[Any] | None = None) -> httpcore2.NetworkStream:
+        return _DeadlineStream(self._backend.connect_tcp(
+            host, port, _time_left(timeout, httpcore2.ConnectTimeout), local_address,
+            socket_options))
+
+    def connect_unix_socket(self, path: str, timeout: float | None = None,
+                            socket_options: Iterable[Any] | None = None) -> httpcore2.NetworkStream:
+        return _DeadlineStream(self._backend.connect_unix_socket(
+            path, _time_left(timeout, httpcore2.ConnectTimeout), socket_options))
+
+    def sleep(self, seconds: float) -> None:
+        self._backend.sleep(seconds)
+
+
+def deadline_transport() -> httpx2.HTTPTransport:
+    """httpx2's default transport, holding each call made in call_deadline to its deadline.
+
+    A call past its deadline raises httpx2's timeout exceptions, as a slow socket does."""
+    transport = httpx2.HTTPTransport()
+    # httpx2 has no public setting for its connection pool's network backend.
+    pool = transport._pool
+    pool._network_backend = _DeadlineBackend(pool._network_backend)
+    return transport
 
 
 @dataclass(frozen=True)
@@ -107,7 +195,8 @@ class Target:
 
         Not held to the deadline: the run asks for it after its last case, aborted or not.
         """
-        return self._send("GET", "/test/report", None, query={"session_id": self.session_id})
+        return self._send("GET", "/test/report", None, query={"session_id": self.session_id},
+                          timeout=CALL_TIMEOUT)
 
     def snapshot(self, session: str | None = None) -> Reply:
         """A session's stored incidents, groups and audit entries (TEST-06)."""
@@ -153,8 +242,10 @@ class Target:
             kwargs["json"] = json
         sent_at = datetime.now(UTC)
         try:
-            # httpx2 appends a relative URL to the base URL's path, /system included.
-            response = self.http.request(method, url, **kwargs)
+            # httpx2 appends a relative URL to the base URL's path, /system included. The whole
+            # call, however slowly the target sends its response, ends within `timeout`.
+            with call_deadline(timeout):
+                response = self.http.request(method, url, **kwargs)
         except httpx2.TimeoutException:
             raise TargetError("communication", f"{label}: no response within {timeout:g} s")
         except httpx2.TransportError as exc:

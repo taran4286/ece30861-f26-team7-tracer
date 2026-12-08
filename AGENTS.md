@@ -40,7 +40,7 @@ The business logic is independent of the web framework; the FastAPI layer (route
 
 - Python 3.12, PostgreSQL, SQLAlchemy 2.0 with psycopg 3, pydantic-settings and pytest.
 - FastAPI for the system's API layer and for the tester, both served by `server.py`.
-- httpx2 for the tester's calls to target systems and for the system's calls to a session's LLM, and jsonschema with PyYAML to check the tester's responses against `system-openapi.yaml`.
+- httpx2 for the tester's calls to target systems and for the system's calls to a session's LLM, and jsonschema with PyYAML to check the tester's responses against `system-openapi.yaml`. The tester also imports httpx2's connection layer, httpcore2, declared on its own (see `tester/AGENTS.md`, "Cross-team test cases").
 - Vercel runs the deployed service and Neon hosts its Postgres (see Deployment).
 - Dependencies are declared in `pyproject.toml`.
 - `rfc3986-validator` checks a session's `llm_base_url` against RFC 3986 (see `app/services/AGENTS.md`, "Test control").

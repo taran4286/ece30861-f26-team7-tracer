@@ -2,11 +2,14 @@
 rule that tester/ never imports app."""
 
 import ast
+import contextlib
 import html
+import socket
 import threading
 import time
 import uuid
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
+from contextlib import contextmanager
 from pathlib import Path
 from typing import Any
 
@@ -27,7 +30,8 @@ from tester import db as tester_db
 from tester import pages as tester_pages
 from tester import public_url
 from tester.cases import planned
-from tester.client import CALL_TIMEOUT, Stopped, Target
+from tester import runner
+from tester.client import CALL_TIMEOUT, Stopped, Target, TargetError
 from tester.models import RunStatus, StoredSession
 from tester.runner import report_problems
 from tester.sessions import ControlError, create_session, finish_run, get_report, start_run
@@ -581,6 +585,61 @@ def test_a_call_is_sent_only_if_its_whole_timeout_fits_before_the_deadline():
         target.setup("run-1-fpi", {})
     assert target.stopped
     assert timeouts == [CALL_TIMEOUT]
+
+
+@contextmanager
+def trickling_target() -> Iterator[str]:
+    """A system base URL whose server sends its response one byte every 0.2 s, for 3 s.
+
+    httpx2's own timeouts bound each read separately, so 1 s ones never stop it."""
+    server = socket.create_server(("127.0.0.1", 0))
+    done = threading.Event()
+
+    def respond() -> None:
+        with contextlib.suppress(OSError):
+            connection, _ = server.accept()
+            with connection:
+                connection.recv(65536)
+                connection.sendall(b"HTTP/1.1 200 OK\r\nContent-Type: application/json\r\n"
+                                   b"Content-Length: 15\r\n\r\n")
+                for _ in range(15):
+                    if done.wait(0.2):
+                        return
+                    connection.sendall(b" ")
+
+    thread = threading.Thread(target=respond, daemon=True)
+    thread.start()
+    try:
+        yield f"http://127.0.0.1:{server.getsockname()[1]}/system"
+    finally:
+        done.set()
+        server.close()
+        thread.join(timeout=5)
+
+
+@pytest.mark.parametrize("send", [
+    lambda target: target.call("GET", "/test/report/{run_id}", None, timeout=1, run_id="run-1"),
+    lambda target: target.coverage(),
+], ids=["call", "coverage"])
+def test_a_slowly_sent_response_is_cut_off_at_the_call_timeout(send, monkeypatch):
+    monkeypatch.setattr("tester.client.CALL_TIMEOUT", 1)
+    with trickling_target() as url, runner.client_for(url) as http:
+        started = time.monotonic()
+        with pytest.raises(TargetError) as raised:
+            send(Target(http, "run-1"))
+        assert time.monotonic() - started < 2
+    assert raised.value.source == "communication"
+    assert "no response within 1 s" in raised.value.message
+
+
+def test_a_slowly_sent_setup_response_is_cut_off_at_the_setup_timeout(monkeypatch):
+    monkeypatch.setattr("tester.runner.SETUP_TIMEOUT_SECONDS", 1)
+    with trickling_target() as url:
+        started = time.monotonic()
+        with pytest.raises(ControlError) as raised:
+            runner.prepare(url)
+        assert time.monotonic() - started < 2
+    assert (raised.value.status, raised.value.source) == (500, "communication")
 
 
 def test_a_run_whose_coverage_report_gets_no_answer_still_finishes(ac08_only, monkeypatch):

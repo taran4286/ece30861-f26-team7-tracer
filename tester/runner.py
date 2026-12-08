@@ -14,7 +14,14 @@ import httpx2
 
 from tester import model_coverage
 from tester.cases import planned
-from tester.client import CALL_TIMEOUT, SETUP_TIMEOUT_SECONDS, Target, TargetError
+from tester.client import (
+    CALL_TIMEOUT,
+    SETUP_TIMEOUT_SECONDS,
+    Target,
+    TargetError,
+    call_deadline,
+    deadline_transport,
+)
 from tester.config import DEFAULT_OWN_SYSTEM_URL, get_tester_settings
 from tester.sessions import ControlError, create_session, finish_run, start_run
 from tester.spec import operation_tags, report_errors, schema_errors, tags
@@ -31,8 +38,9 @@ CALL_BUDGET_SECONDS = RUN_LIMIT_SECONDS - REPORT_RESERVE_SECONDS
 
 
 def client_for(target_url: str) -> httpx2.Client:
-    """An HTTP client for a target system's base URL. Tests replace it with a fake system."""
-    return httpx2.Client(base_url=target_url)
+    """An HTTP client for a target system's base URL, holding each call made in call_deadline
+    to its deadline. Tests replace it with a fake system."""
+    return httpx2.Client(base_url=target_url, transport=deadline_transport())
 
 
 def checked_target_url(value: Any) -> str:
@@ -59,7 +67,7 @@ def prepare(target_url: str) -> str:
     """
     session_id = f"t7-{uuid.uuid4().hex}"
     try:
-        with client_for(target_url) as http:
+        with client_for(target_url) as http, call_deadline(SETUP_TIMEOUT_SECONDS):
             response = http.post(
                 "/test/setup",
                 json={"session_id": session_id, "setup": {}},
