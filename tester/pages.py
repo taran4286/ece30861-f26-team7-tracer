@@ -8,7 +8,7 @@ from html import escape
 from typing import Any
 
 from tester.client import CALL_TIMEOUT, SETUP_TIMEOUT_SECONDS
-from tester.runner import CALL_CUTOFF_SECONDS
+from tester.runner import CALL_BUDGET_SECONDS, RUN_LIMIT_SECONDS
 
 TITLE = "Team 7 — Tracer tester"
 OUTCOMES = ("pass", "fail", "error", "skip")
@@ -41,8 +41,9 @@ PAGE = """<!doctype html>
 <pre>POST /tester/test/setup   {{"target_url": "https://&lt;host&gt;/system"}}   → {{"session_id": "…"}}
 POST /tester/test/run     {{"session_id": "…"}}   → the report; one run per session
 GET  /tester/test/report?session_id=…   → the stored report</pre>
-<p>Setup waits up to {setup:g} s for the target. A run sends no new call after {cutoff:g} s, inside
-the 130 s run limit, and each project call waits up to {call:g} s with no retry.</p>
+<p>Setup waits up to {setup:g} s for the target. A run has {run:g} s: it sends a call only if the
+call's whole timeout ends within {budget:g} s, keeping the rest for the coverage request and the
+report, and each project call waits up to {call:g} s with no retry.</p>
 <h2>Report</h2>
 <form method="get" action=""><input name="session_id" value="{session_id}"
 placeholder="Session ID, e.g. t7-…" aria-label="Session ID"> <button>View report</button></form>
@@ -64,7 +65,8 @@ def render(session_id: str | None, report: dict[str, Any] | None, problem: str |
         style=STYLE,
         title=TITLE,
         setup=SETUP_TIMEOUT_SECONDS,
-        cutoff=CALL_CUTOFF_SECONDS,
+        run=RUN_LIMIT_SECONDS,
+        budget=CALL_BUDGET_SECONDS,
         call=CALL_TIMEOUT,
         session_id=escape(session_id or ""),
         report=body,
