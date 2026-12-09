@@ -38,6 +38,10 @@ class Run:
         # A reset a case couldn't make, such as setting the LLM back to the failure stub; the
         # next case tries it again before it runs.
         self.pending_reset: Callable[[], None] | None = None
+        # A reset that can wait for a case that needs it: setting the LLM back to the failure
+        # stub after llm_at. Made before the next case not marked `drafting`, or dropped when
+        # another llm_at block sets the LLM first.
+        self.deferred_reset: Callable[[], None] | None = None
         self._setups: dict[str, tuple[bool, Any]] = {}
         self._baseline: dict[str, Any] | None = None
 
@@ -74,18 +78,25 @@ class Run:
                        f"{session_id}")
         return Run(self.target, session_id, self.tester_url)
 
-    def settle(self) -> None:
-        """Make a reset an earlier case couldn't, so this case doesn't run on the state that case
-        left; a reset that fails again fails or errors this case, and the next tries once more."""
-        if self.pending_reset is None:
-            return
+    def settle(self, drafting: bool = False) -> None:
+        """Make the resets this case needs, so it doesn't run on the state an earlier case left:
+        one an earlier case couldn't make, then the deferred one unless the case is `drafting`.
+        A reset that fails fails or errors this case, and the next tries once more."""
+        if self.pending_reset is not None:
+            self._reset("failed again")
+        if self.deferred_reset is not None and not drafting:
+            self.pending_reset, self.deferred_reset = self.deferred_reset, None
+            self._reset("failed")
+
+    def _reset(self, failed: str) -> None:
+        assert self.pending_reset is not None
         try:
             self.pending_reset()
         except Fail as exc:
-            raise Fail(f"Before this case, an earlier case's reset failed again: {exc}") from exc
+            raise Fail(f"Before this case, an earlier case's reset {failed}: {exc}") from exc
         except TargetError as exc:
-            raise TargetError(exc.source, "Before this case, an earlier case's reset failed "
-                                          f"again: {exc.message}") from exc
+            raise TargetError(exc.source, f"Before this case, an earlier case's reset {failed}: "
+                                          f"{exc.message}") from exc
         self.pending_reset = None
 
     def once(self, key: str, build: Callable[[], Any]) -> Any:
@@ -126,6 +137,13 @@ class Run:
 
 
 Case = tuple[str, Callable[[Run], str]]
+
+
+def drafting(case: Callable[[Run], str]) -> Callable[[Run], str]:
+    """Mark a case that changes its session's LLM only inside llm_at and makes no other call
+    the LLM affects, so a deferred reset left by the case before it needn't be made first."""
+    case.drafting = True  # type: ignore[attr-defined]
+    return case
 
 
 def expect(reply: Reply, status: int, error: str | None = None, field: str | None = None) -> Any:
@@ -199,7 +217,7 @@ def run_cases(
                             "message": "Not run: the run reached its time limit"})
             continue
         try:
-            run.settle()
+            run.settle(getattr(case, "drafting", False))
             result = {"test_id": test_id, "outcome": "pass", "message": case(run)}
         except Stopped as exc:
             stopped = True

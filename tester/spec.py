@@ -1,6 +1,9 @@
 """Checks JSON against the schemas in our copies of system-openapi.yaml and tester-openapi.yaml."""
 
+import hashlib
+import json
 import re
+from collections.abc import Iterator
 from datetime import date, datetime
 from functools import cache
 from pathlib import Path
@@ -8,7 +11,7 @@ from typing import Any
 from urllib.parse import quote
 
 import yaml
-from jsonschema import Draft202012Validator, FormatChecker
+from jsonschema import Draft202012Validator, FormatChecker, ValidationError, validators
 from referencing import Registry, Resource
 from referencing.jsonschema import DRAFT202012
 
@@ -36,6 +39,42 @@ def _is_date_time(value: object) -> bool:
     return DATE_TIME.fullmatch(value) is not None and bool(datetime.fromisoformat(value.upper()))
 
 
+_ITEMS = Draft202012Validator.VALIDATORS["items"]
+# Items already found valid, as (id of the items schema, digest of the item). Bounded, since a
+# warm instance keeps it across runs.
+_valid_items: set[tuple[int, bytes]] = set()
+MAX_VALID_ITEMS = 50_000
+
+
+def _items(validator: Any, items: Any, instance: Any, schema: dict[str, Any]
+           ) -> Iterator[ValidationError]:
+    """The items keyword, skipping an item already found valid against the same schema.
+
+    An item's validity doesn't depend on the array around it, and successive snapshots repeat
+    most of their incidents and audit entries, so each is checked once. An invalid item is
+    checked again each time, with the same errors and paths.
+    """
+    if items is False or "prefixItems" in schema or not validator.is_type(instance, "array"):
+        yield from _ITEMS(validator, items, instance, schema)
+        return
+    for index, item in enumerate(instance):
+        # The spec's schema dicts live as long as the cached spec, so their ids stay unique.
+        encoded = json.dumps(item, sort_keys=True, separators=(",", ":")).encode()
+        key = (id(items), hashlib.blake2b(encoded, digest_size=16).digest())
+        if key in _valid_items:
+            continue
+        errors = list(validator.descend(instance=item, schema=items, path=index))
+        if errors:
+            yield from errors
+            continue
+        if len(_valid_items) >= MAX_VALID_ITEMS:
+            _valid_items.clear()
+        _valid_items.add(key)
+
+
+_Validator = validators.extend(Draft202012Validator, {"items": _items})
+
+
 @cache
 def _spec(path: Path = SPEC) -> dict[str, Any]:
     return yaml.safe_load(path.read_text(encoding="utf-8"))
@@ -46,7 +85,7 @@ def _validator(pointer: str, path: Path = SPEC) -> Draft202012Validator:
     # Each spec is one resource, so its internal #/components/... refs resolve against it.
     uri = f"urn:tracer:{path.stem}"
     registry = Registry().with_resource(uri, Resource(_spec(path), DRAFT202012))
-    return Draft202012Validator(
+    return _Validator(
         {"$ref": f"{uri}#{quote(pointer, safe='/~')}"},
         registry=registry,
         format_checker=FORMATS,
