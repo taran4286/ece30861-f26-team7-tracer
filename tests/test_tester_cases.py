@@ -1,5 +1,6 @@
 """The tester's cross-team cases, run against the in-memory system in fake_system.py."""
 
+import functools
 import threading
 import time
 from datetime import UTC, date, datetime, timedelta
@@ -21,7 +22,7 @@ from tests.fake_system import FakeSystem
 pytestmark = pytest.mark.filterwarnings("ignore:You should not use the 'timeout' argument")
 
 CRITERIA = ["AC-21", "AC-02", "AC-03", "AC-07", "AC-08", "AC-20", "AC-14", "AC-12", "AC-13",
-            "AC-15", "AC-06", "AC-09", "AC-23", "AC-04", "AC-05", "AC-19", "AC-16", "AC-17",
+            "AC-15", "AC-23", "AC-04", "AC-05", "AC-19", "AC-06", "AC-09", "AC-16", "AC-17",
             "AC-18", "AC-01"]
 SETTINGS = "/test/sessions/{session_id}/settings"
 # Where the cases tell the fake system to find the tester's LLM stub; its client reaches the
@@ -93,10 +94,12 @@ class ResetTimesOut:
         return self.http.request(method, url, **kwargs)
 
 
-def run_against(fake: FakeSystem, criterion: str | None = None, wrap=None) -> dict[str, dict]:
+def run_against(fake: FakeSystem, criterion: str | None = None, wrap=None,
+                starts: list | None = None) -> dict[str, dict]:
     """Run the planned cases (or one criterion's) against `fake` served under /system. A single
     criterion other than AC-21 runs after AC-21's first case, which points the session's LLM at
-    the failure stub, as it would in a full run."""
+    the failure stub, as it would in a full run. `starts`, when given, gets each case's test ID,
+    whether it's marked drafting, and the session's llm_base_url as the case starts."""
     server = FastAPI()
     server.mount("/system", fake.app)
     http = TestClient(server, base_url="http://target/system")
@@ -105,22 +108,35 @@ def run_against(fake: FakeSystem, criterion: str | None = None, wrap=None) -> di
     if criterion is not None:
         first = [] if criterion == "AC-21" else cases[:1]
         cases = first + [c for c in cases if c[0].startswith(f"{criterion}-")]
+    if starts is not None:
+        cases = [(test_id, noting_start(fake, test_id, case, starts)) for test_id, case in cases]
     target = Target(wrap(http) if wrap else http, "run-1")
     results = run_cases(cases, target, TESTER_URL)
     return {r["test_id"]: r for r in results if criterion is None or r["test_id"].startswith(
         f"{criterion}-")}
 
 
+def noting_start(fake: FakeSystem, test_id: str, case, starts: list):
+    """`case`, appending to `starts` how it starts, after the resets made before it."""
+    @functools.wraps(case)
+    def noted(run):
+        starts.append((test_id, getattr(case, "drafting", False),
+                       fake.sessions["run-1"].run["llm_base_url"]))
+        return case(run)
+    return noted
+
+
 @pytest.fixture(scope="module")
-def conforming_system() -> tuple[FakeSystem, list]:
-    """A conforming system, and every request the full run below sends it."""
-    return FakeSystem(), []
+def conforming_system() -> tuple[FakeSystem, list, list]:
+    """A conforming system, every request the full run below sends it, and how each case
+    started (`run_against`'s `starts`)."""
+    return FakeSystem(), [], []
 
 
 @pytest.fixture(scope="module")
 def conforming(conforming_system) -> dict[str, dict]:
-    fake, sent = conforming_system
-    return run_against(fake, wrap=lambda http: Recorded(http, sent))
+    fake, sent, starts = conforming_system
+    return run_against(fake, wrap=lambda http: Recorded(http, sent), starts=starts)
 
 
 def test_a_conforming_system_passes_every_case(conforming):
@@ -168,7 +184,7 @@ def test_ac06_runs_all_49_pairs(conforming):
 
 
 def test_every_clock_move_is_set_back_to_the_setup_default(conforming, conforming_system):
-    fake, sent = conforming_system
+    fake, sent, _ = conforming_system
     moves: dict[str, list[str]] = {}
     for method, url, body in sent:
         if method == "PATCH" and url.endswith("/settings") and "test_now" in body:
@@ -185,22 +201,28 @@ def test_every_clock_move_is_set_back_to_the_setup_default(conforming, conformin
         "run-1": SETUP_TEST_NOW, "run-1-fpi": SETUP_TEST_NOW}
 
 
-def test_every_llm_change_is_set_back_to_the_failure_stub(conforming, conforming_system):
-    fake, sent = conforming_system
+def test_every_case_not_marked_drafting_starts_on_the_failure_stub(conforming,
+                                                                  conforming_system):
+    fake, sent, starts = conforming_system
     urls = [body["llm_base_url"] for method, url, body in sent
             if method == "PATCH" and url == SETTINGS.format(session_id="run-1")
             and "llm_base_url" in body]
-    # AC-21's first case sets the failure stub; each draft sets a reply stub, then sets it back.
+    # AC-21's first case sets the failure stub; each draft sets a reply stub, and the failure
+    # stub comes back only before a case that needs it, never twice in a row.
     assert urls[0] == FAILURE_STUB
-    assert len(urls) % 2 == 1
-    assert urls[2::2] == [FAILURE_STUB] * (len(urls) // 2)
-    assert all(url.startswith(f"{TESTER_URL}/llm/reply/") for url in urls[1::2])
+    assert all(url == FAILURE_STUB or url.startswith(f"{TESTER_URL}/llm/reply/") for url in urls)
+    assert not any(a == b == FAILURE_STUB for a, b in zip(urls, urls[1:]))
+    assert [test_id for test_id, drafting, url in starts[1:]
+            if not drafting and url != FAILURE_STUB] == []
+    # 28 reply stubs, but drafting cases in a row (AC-09 (c) into AC-16's drafts, and AC-17 into
+    # AC-18, whose five drafts share one case) skip the resets between them: 4 instead of 28.
+    assert (urls.count(FAILURE_STUB), len(urls)) == (5, 33)
     assert {s: fake.sessions[s].run["llm_base_url"] for s in ("run-1", "run-1-fpi")} == {
         "run-1": FAILURE_STUB, "run-1-fpi": FAILURE_STUB}
 
 
 def test_drafts_go_through_the_testers_stub(conforming, conforming_system):
-    fake, sent = conforming_system
+    fake, sent, _ = conforming_system
     drafted = [url for method, url, _ in sent if method == "POST" and url.endswith("/drafts")]
     # The earlier 41 requests plus the FPI draft and the acceptance subject's draft.
     assert len(drafted) == 43
@@ -371,7 +393,7 @@ def test_drafting_cases_need_the_testers_url():
 
 
 def test_fpi_cases_act_in_a_second_session_prepared_as_fpi(conforming, conforming_system):
-    fake, _ = conforming_system
+    fake, _, _ = conforming_system
     main, fpi = fake.sessions["run-1"], fake.sessions["run-1-fpi"]
     assert (main.run["registrant_type"], fpi.run["registrant_type"]) == ("Domestic", "FPI")
     assert [i["required_form"] for i in fpi.incidents.values()] == ["6-K"]
@@ -395,13 +417,20 @@ def test_a_failed_clock_case_still_sets_the_clock_back(bug, test_id):
     assert {s.run["test_now"] for s in fake.sessions.values()} == {SETUP_TEST_NOW}
 
 
-def test_a_failed_llm_reset_is_made_before_the_next_case():
+DRAFTING_RUN = [f"AC-16-draft-{k:02d}-has-four-elements" for k in range(1, 11)] + [
+    "AC-16-reply-missing-element-not-passed-on"]
+
+
+def test_a_failed_llm_reset_errors_the_case_that_needed_it_and_is_made_before_the_next():
     fake = FakeSystem()
     results = run_against(fake, "AC-16", wrap=lambda http: LlmResetTimesOut(http, 1))
-    first, second = results["AC-16-draft-01-has-four-elements"], results[
-        "AC-16-draft-02-has-four-elements"]
+    # The drafting cases in a row make no reset; the first case needing it makes it.
+    assert [results[test_id]["outcome"] for test_id in DRAFTING_RUN] == ["pass"] * 11
+    first, second = results["AC-16-draft-as-Responder-forbidden"], results[
+        "AC-16-draft-under-assessment-rejected"]
     assert (first["outcome"], first["source"]) == ("error", "communication"), first
-    # The next case sets the failure stub back before it drafts, and passes.
+    assert first["message"].startswith("Before this case, an earlier case's reset failed: ")
+    # The next case sets the failure stub back before it runs, and passes.
     assert second["outcome"] == "pass", second
     assert fake.sessions["run-1"].run["llm_base_url"] == FAILURE_STUB
 
@@ -409,8 +438,8 @@ def test_a_failed_llm_reset_is_made_before_the_next_case():
 def test_a_reset_that_fails_again_fails_the_next_case_and_is_tried_once_more():
     fake = FakeSystem()
     results = run_against(fake, "AC-16", wrap=lambda http: LlmResetTimesOut(http, 2))
-    second, third = results["AC-16-draft-02-has-four-elements"], results[
-        "AC-16-draft-03-has-four-elements"]
+    second, third = results["AC-16-draft-under-assessment-rejected"], results[
+        "AC-16-draft-unknown-incident"]
     assert second["outcome"] == "error", second
     assert second["message"].startswith("Before this case, an earlier case's reset failed again")
     assert third["outcome"] == "pass", third
@@ -617,3 +646,20 @@ def test_response_bodies_are_checked_against_the_spec():
     assert response_errors("POST", "/incidents", 400, {"error": "VALIDATION_ERROR"}) == [
         "$: 'message' is a required property"
     ]
+
+
+def test_array_items_found_valid_once_still_leave_a_broken_item_reported():
+    http = TestClient(FakeSystem().app)
+    assert http.post("/test/setup", json={"session_id": "s", "setup": {}}).status_code == 201
+    snapshot = http.get("/test/report/s").json()
+    incident = {"incident_id": "i", "title": "t", "discovery_date": "2026-10-05", "flags": [],
+                "filings": [], "evidence": [], "version": 1, "state": "UnderAssessment"}
+    broken = {key: value for key, value in incident.items() if key != "state"}
+    template = "/test/report/{run_id}"
+    assert response_errors("GET", template, 200, {**snapshot, "incidents": [incident]}) == []
+    # The valid incident is skipped from now on; a broken one is reported where it is, each time.
+    for incidents, index in (([broken, incident], 0), ([incident, broken], 1)):
+        for _ in range(2):
+            assert response_errors("GET", template, 200, {**snapshot, "incidents": incidents}) == [
+                f"$.incidents[{index}]: 'state' is a required property"
+            ]

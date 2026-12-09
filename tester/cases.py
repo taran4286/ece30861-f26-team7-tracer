@@ -20,7 +20,7 @@ from tester import stub
 from tester.business_days import add_business_days
 from tester.client import NO_BODY, Actor, Reply, TargetError
 from tester.spec import declared_fields
-from tester.suite import Case, Fail, Run, expect
+from tester.suite import Case, Fail, Run, drafting, expect
 
 FIXTURES = Path(__file__).resolve().parents[1] / "fixtures"
 
@@ -271,15 +271,23 @@ def failure_stub(run: Run) -> str:
 
 
 def llm_at(run: Run, content: dict[str, Any] | str):
-    """Run the block with the session's LLM a stub replying `content` (JSON for a dict), then
-    set it back to the failure stub. Until the target confirms that reset, it stays the run's
-    pending reset, so the next case tries it again before running on a reply stub."""
+    """Run the block with the session's LLM a stub replying `content` (JSON for a dict).
+
+    In the run's own session, setting it back to the failure stub is the run's deferred reset,
+    made before the next case not marked `drafting`, so drafting cases in a row skip it. A
+    session the run prepared isn't settled between cases, so its LLM is set back when the
+    block ends. Until the target confirms that, it stays the run's pending reset, so the next
+    case tries it again before running on a reply stub.
+    """
     text = content if isinstance(content, str) else json.dumps(content)
+    url = stub.reply_url(tester_url(run), text)
+    if run.session_id == run.target.session_id:
+        return _deferring(run, url)
 
     def change() -> None:
         # This block sets the URL itself, so an earlier reset no longer needs making.
         run.pending_reset = None
-        run.set_llm(stub.reply_url(tester_url(run), text))
+        run.set_llm(url)
 
     def reset() -> None:
         run.pending_reset = lambda: run.set_llm(failure_stub(run))
@@ -287,6 +295,17 @@ def llm_at(run: Run, content: dict[str, Any] | str):
         run.pending_reset = None
 
     return _set_back(change, reset, "llm_base_url back to the failure stub")
+
+
+@contextmanager
+def _deferring(run: Run, url: str) -> Iterator[None]:
+    # This block sets the URL itself, so a deferred reset no longer needs making.
+    run.deferred_reset = None
+    try:
+        run.set_llm(url)
+        yield
+    finally:
+        run.deferred_reset = lambda: run.set_llm(failure_stub(run))
 
 
 def expected_due(start: date, stated: date) -> date:
@@ -1328,10 +1347,12 @@ def ac09() -> list[Case]:
             inc = create(run, n)
             import_items(run, inc, "ticketing", [ticket(2 * n), ticket(2 * n + 1)])
             evidence_id = inc.evidence[0]
+            # One transition per incident, so the ten try all seven target states, starting
+            # with DeterminedMaterial, the move that could most plausibly set a determination.
+            to = STATES[(n + 1) % len(STATES)]
             calls = [
                 ("POST", DRAFTS, APPROVER, {}),
-                *(("POST", TRANSITIONS, APPROVER, {"json": transition_body(inc, to)})
-                  for to in STATES),
+                ("POST", TRANSITIONS, APPROVER, {"json": transition_body(inc, to)}),
                 ("POST", FILINGS, APPROVER, {"json": filing_body(run, inc, FORM_8K)}),
                 ("PATCH", EVIDENCE, RESPONDER, {"json": {"impact_categories": ["operational"]},
                                                 "evidence_id": evidence_id}),
@@ -1395,8 +1416,8 @@ def ac09() -> list[Case]:
 
     return [
         *((f"AC-09-a-incident-{n + 1:02d}", case_for(n)) for n in range(10)),
-        ("AC-09-c-draft-has-no-materiality-field", no_materiality),
-        ("AC-09-c-model-materiality-not-passed-on", materiality_dropped),
+        ("AC-09-c-draft-has-no-materiality-field", drafting(no_materiality)),
+        ("AC-09-c-model-materiality-not-passed-on", drafting(materiality_dropped)),
     ]
 
 
@@ -2017,8 +2038,9 @@ def ac16() -> list[Case]:
         return "404 NOT_FOUND"
 
     return [
-        *((f"AC-16-draft-{k + 1:02d}-has-four-elements", structured(k)) for k in range(10)),
-        ("AC-16-reply-missing-element-not-passed-on", missing_impact),
+        *((f"AC-16-draft-{k + 1:02d}-has-four-elements", drafting(structured(k)))
+          for k in range(10)),
+        ("AC-16-reply-missing-element-not-passed-on", drafting(missing_impact)),
         ("AC-16-draft-as-Responder-forbidden",
          refused(drafting_subject, RESPONDER, 403, "FORBIDDEN_ROLE")),
         ("AC-16-draft-under-assessment-rejected", refused(ua, APPROVER, 409, "NOT_MATERIAL")),
@@ -2077,16 +2099,17 @@ def ac17() -> list[Case]:
         return case
 
     return [
-        *((f"AC-17-a-draft-{k + 1:02d}-cites-own-evidence", cited(k)) for k in range(10)),
-        *((f"AC-17-b-incident-{k + 1:02d}-impact-not-yet-determined", impact_undetermined(k))
-          for k in range(5)),
+        *((f"AC-17-a-draft-{k + 1:02d}-cites-own-evidence", drafting(cited(k)))
+          for k in range(10)),
+        *((f"AC-17-b-incident-{k + 1:02d}-impact-not-yet-determined",
+           drafting(impact_undetermined(k))) for k in range(5)),
         ("AC-17-a-other-incident-citation-not-passed-on",
-         fault(lambda run, inc: other(run).evidence[:1],
-               "a citation of another incident's evidence")),
+         drafting(fault(lambda run, inc: other(run).evidence[:1],
+                        "a citation of another incident's evidence"))),
         ("AC-17-a-unknown-citation-not-passed-on",
-         fault(lambda run, inc: [UNKNOWN_ID], "a citation of an unknown evidence ID")),
+         drafting(fault(lambda run, inc: [UNKNOWN_ID], "a citation of an unknown evidence ID"))),
         ("AC-17-a-uncited-text-not-passed-on",
-         fault(lambda run, inc: [], "drafted text without citations")),
+         drafting(fault(lambda run, inc: [], "drafted text without citations"))),
     ]
 
 
@@ -2156,8 +2179,8 @@ def ac18() -> list[Case]:
                 + (f": {', '.join(wrong)}" if wrong else ""))
 
     return [
-        ("AC-18-detailed-texts-flagged", detailed),
-        ("AC-18-clean-texts-not-flagged", clean),
+        ("AC-18-detailed-texts-flagged", drafting(detailed)),
+        ("AC-18-clean-texts-not-flagged", drafting(clean)),
     ]
 
 
@@ -2247,7 +2270,11 @@ def ac01() -> list[Case]:
 
 
 def planned() -> list[Case]:
-    """Every case in run order; their test IDs are stable and unique."""
+    """Every case in run order; their test IDs are stable and unique.
+
+    AC-06 and AC-09 make many incidents but take few snapshots, so they run after the criteria
+    that take most of them, and AC-01's 100 incidents come last, for smaller snapshots.
+    """
     return [*ac21(), *ac02(), *ac03(), *ac07(), *ac08(), *ac20(), *ac14(), *ac12(), *ac13(),
-            *ac15(), *ac06(), *ac09(), *ac23(), *ac04(), *ac05(), *ac19(), *ac16(), *ac17(),
+            *ac15(), *ac23(), *ac04(), *ac05(), *ac19(), *ac06(), *ac09(), *ac16(), *ac17(),
             *ac18(), *ac01()]
