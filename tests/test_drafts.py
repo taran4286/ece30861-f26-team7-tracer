@@ -126,3 +126,48 @@ def test_draft_checks_session_before_role_and_role_before_incident(incident):
         load_draft_context(incident["incident_id"], role=Role.DISCLOSURE_APPROVER,
                            session_id=new_session())
     assert raised.value.code == ErrorCode.NOT_FOUND
+
+
+@pytest.mark.parametrize("text", [
+    "Business, financial and customer impact have not been established; no measured impact is available.",
+    "The extent of any message exposure and the business impact are not yet known.",
+    "The financial and customer impact has not been established.",
+    "Whether anyone accessed local data and the resulting impact are still unknown.",
+    "Whether anyone accessed local data and the resulting impact remain unknown.",
+    "The number of affected systems and accounts beyond the disabled account has not been established.",
+    "  not yet determined.  ",
+])
+def test_uncertainty_only_prose_becomes_exact_placeholder_without_mutating_input(text):
+    from copy import deepcopy
+    from app.services.drafts import normalize_missing_information
+
+    raw = draft_elements("ev_ours")
+    raw["impact"] = {"text": text, "citations": ["ev_ours"],
+                     "sensitive_flags": [{"excerpt": "unknown", "reason": "Model flag"}]}
+    original = deepcopy(raw)
+    validate_draft_elements(raw, evidence_ids={"ev_ours"})
+    result = normalize_missing_information(raw)
+    assert result["impact"] == {
+        "text": "Not yet determined", "citations": [], "sensitive_flags": [],
+    }
+    assert raw == original
+    validate_draft_elements(result, evidence_ids={"ev_ours"})
+
+
+@pytest.mark.parametrize("text", [
+    "Monitoring recorded 80 failed payment attempts; financial impact is unknown.",
+    "Remote access was interrupted for 20 minutes; customer impact is unknown.",
+    "No fraudulent payment was completed.",
+    "No other affected devices are known.",
+    "The impact on host unknown.example is unknown.",
+    "The impact is not yet determined after 80 failed payments.",
+    "Business impact is unknown. Two servers are unavailable.",
+    "Business impact is known.",
+    "Business impact is still known.",
+])
+def test_known_or_unrecognized_prose_is_not_erased(text):
+    from app.services.drafts import normalize_missing_information
+
+    raw = draft_elements("ev_ours")
+    raw["impact"] = {"text": text, "citations": ["ev_ours"], "sensitive_flags": []}
+    assert normalize_missing_information(raw) == raw

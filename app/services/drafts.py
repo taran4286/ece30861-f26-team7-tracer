@@ -86,6 +86,8 @@ def _generate(
     try:
         elements = llm.draft_elements(context, timeout=timeout)
         validate_draft_elements(elements, evidence_ids=evidence_ids)
+        elements = normalize_missing_information(elements)
+        validate_draft_elements(elements, evidence_ids=evidence_ids)
     except (llm.ProviderError, TracerError) as error:
         # The cause goes to the log, never the response.
         logger.warning("drafting unavailable for %s: %r", context["incident_id"], error)
@@ -106,6 +108,47 @@ def _generate(
         }
         for name in DRAFT_ELEMENTS
     }
+
+
+# Full clauses only: a substring search for "unknown" would erase known partial impact,
+# such as "80 failed payments; financial impact is unknown". These bounded grammatical
+# forms recognize uncertainty statements, not arbitrary factual support or contradictions.
+_UNKNOWN_SUBJECT = (
+    r"(?:(?:the )?(?:(?:business|financial|customer|operational)"
+    r"(?:,? (?:and )?(?:business|financial|customer|operational))* impact)"
+    r"|the extent of any message exposure and the business impact"
+    r"|whether anyone accessed local data and the resulting impact"
+    r"|the number of affected systems and accounts beyond the disabled account)"
+)
+_UNKNOWN_CLAUSE = re.compile(
+    _UNKNOWN_SUBJECT
+    + r" (?:ha(?:s|ve) not (?:yet )?been established"
+    r"|(?:is|are) (?:not yet known|(?:still )?unknown)"
+    r"|remain(?:s)? unknown)"
+    r"|no measured impact is available"
+    r"|not yet determined",
+    re.IGNORECASE,
+)
+
+
+def normalize_missing_information(elements: dict[str, Any]) -> dict[str, Any]:
+    """Canonicalize recognized uncertainty-only prose after ownership/shape validation.
+
+    Every clause must match a complete uncertainty form. Mixed known/unknown prose is
+    preserved, as are unrecognized formulations; this is not a semantic evidence judge.
+    Return new elements without modifying the provider's original response.
+    """
+    normalized = {}
+    for name, element in elements.items():
+        text = element["text"].strip().rstrip(".")
+        clauses = re.split(r"[.;]\s*", text)
+        unknown_only = all(_UNKNOWN_CLAUSE.fullmatch(clause) for clause in clauses)
+        normalized[name] = _undetermined() if unknown_only else {
+            "text": element["text"],
+            "citations": list(element["citations"]),
+            "sensitive_flags": [dict(flag) for flag in element["sensitive_flags"]],
+        }
+    return normalized
 
 
 def _undetermined() -> dict[str, Any]:

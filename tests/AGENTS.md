@@ -55,3 +55,6 @@ The AC-01 regression also checks that all 100 creation requests stay on the call
 - `FakeSystem` stands in for a target system, not for our service; never test `app` through it. When a case's expected answer changes, change `FakeSystem` to match, and when a case is added to catch a fault, add that fault to `BUGS` and a test that the case fails on it.
 - The setup and run route tests point the runner at `FakeSystem` by patching `tester.runner.client_for`, and patch `tester.runner.planned` to a few cases when a test doesn't need the full suite. One module-scoped fixture, `finished`, does the only full run.
 - Add a row to the table for each new test file.
+
+
+Missing-information regressions in `test_drafts.py` cover uncertainty-only wording, exact placeholder output, input immutability and preservation of mixed known/unknown or unrecognized prose. `test_draft_request.py` exercises canonical response/storage through the mocked provider, unchanged incident/audit data, foreign-citation rejection before normalization (including the generic 503 error code and absent field), and preservation/scanning of known partial impact. These tests use no real model calls.
