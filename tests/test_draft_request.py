@@ -605,7 +605,7 @@ def test_normalization_does_not_hide_foreign_citations(material, fake_llm):
     before, counts = read(material), table_counts()
     with pytest.raises(TracerError) as raised:
         request(material)
-    assert raised.value.code == ErrorCode.DRAFTING_UNAVAILABLE
+    assert (raised.value.code, raised.value.field) == (ErrorCode.DRAFTING_UNAVAILABLE, None)
     assert table_counts() == counts
     assert read(material) == before
 
