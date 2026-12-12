@@ -82,8 +82,8 @@ def record_filing(
 ### Missing-information normalization (`drafts.py`, `llm.py`)
 
 - The provider prompt distinguishes evidence that merely says impact is unknown from known partial impact; known operational impact belongs in the impact element even if financial loss is unknown.
-- `_generate` validates provider shape and citation ownership before `normalize_missing_information`, then validates the normalized result. Invalid references cannot be hidden by normalization. Recognized full uncertainty-only clauses become exactly `Not yet determined` with empty citations and flags. The helper copies elements and leaves the provider response unchanged.
-- Recognition uses bounded, full-clause patterns for unknown impact and the supported unknown-scope formulation. Mixed factual/unknown prose and unrecognized formulations are preserved. This is not a general semantic-support checker; broader evidence support, omissions and raw model compliance still require evaluation.
+- `_generate` first calls `validate_draft_elements(..., before_normalization=True)` to check shape, flags and ownership of any supplied citations while allowing uncited text, then calls `normalize_missing_information` and the full validator. Uncited known facts still fail the final check. Invalid references cannot be hidden by normalization. Recognized full uncertainty-only clauses become exactly `Not yet determined` with empty citations and flags. The helper copies elements and leaves the provider response unchanged.
+- Recognition uses bounded, full-clause patterns for unqualified or qualified impact, unknown extent/count subjects and whether-statements, with common unknown/undetermined verb forms; empty punctuation clauses are ignored. Patterns encode grammatical forms rather than evaluation sentences. Mixed factual/unknown prose and unrecognized formulations are preserved. This is not a general semantic-support checker; broader evidence support, omissions and raw model compliance still require evaluation.
 
 ## Draft requests (`drafts.py`, `llm.py`; REQ-15, REQ-16, REQ-17, REQ-20)
 

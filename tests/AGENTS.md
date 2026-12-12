@@ -58,3 +58,5 @@ The AC-01 regression also checks that all 100 creation requests stay on the call
 
 
 Missing-information regressions in `test_drafts.py` cover uncertainty-only wording, exact placeholder output, input immutability and preservation of mixed known/unknown or unrecognized prose. `test_draft_request.py` exercises canonical response/storage through the mocked provider, unchanged incident/audit data, foreign-citation rejection before normalization (including the generic 503 error code and absent field), and preservation/scanning of known partial impact. These tests use no real model calls.
+
+The missing-information tests also cover uncited uncertainty before full validation, generic impact/extent/count/whether subjects and verb variants, trailing separators, mixed factual clauses, and preflight rejection of malformed flags or references. Uncited factual prose remains rejected after normalization.

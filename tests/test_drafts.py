@@ -136,6 +136,17 @@ def test_draft_checks_session_before_role_and_role_before_incident(incident):
     "Whether anyone accessed local data and the resulting impact remain unknown.",
     "The number of affected systems and accounts beyond the disabled account has not been established.",
     "  not yet determined.  ",
+    "The impact is unknown.",
+    "Impact has not been established.",
+    "Impact has not been determined.",
+    "Impact has not yet been determined.",
+    "Impact is not known.",
+    "Impact is currently unknown.",
+    "Business impact is unknown;",
+    "Business impact is unknown; ; .",
+    "The extent of supplier disruption is not known.",
+    "Whether archived contracts were viewed remains unknown.",
+    "The number of damaged terminals has not been determined.",
 ])
 def test_uncertainty_only_prose_becomes_exact_placeholder_without_mutating_input(text):
     from copy import deepcopy
@@ -164,6 +175,11 @@ def test_uncertainty_only_prose_becomes_exact_placeholder_without_mutating_input
     "Business impact is unknown. Two servers are unavailable.",
     "Business impact is known.",
     "Business impact is still known.",
+    "Business impact is unknown; a training session was cancelled.",
+    "The extent of disruption was measured and impact is unknown.",
+    "; ; .",
+    "",
+
 ])
 def test_known_or_unrecognized_prose_is_not_erased(text):
     from app.services.drafts import normalize_missing_information
@@ -171,3 +187,41 @@ def test_known_or_unrecognized_prose_is_not_erased(text):
     raw = draft_elements("ev_ours")
     raw["impact"] = {"text": text, "citations": ["ev_ours"], "sensitive_flags": []}
     assert normalize_missing_information(raw) == raw
+
+
+@pytest.mark.parametrize("text", [
+    "The impact is unknown.",
+    "Impact has not been established.",
+    "Impact has not yet been determined.",
+    "Impact is currently unknown;",
+    "The number of affected kiosks is not known.",
+])
+def test_uncited_uncertainty_through_generation_without_database(monkeypatch, text):
+    from app.services import drafts, llm
+
+    raw = draft_elements("ev_ours")
+    raw["impact"] = {"text": text, "citations": [], "sensitive_flags": []}
+    monkeypatch.setattr(llm, "draft_elements", lambda *args, **kwargs: raw)
+    result = drafts._generate({"incident_id": "offline"}, {"ev_ours"}, 59)
+    assert result["impact"] == {
+        "text": "Not yet determined", "citations": [], "sensitive_flags": [],
+    }
+
+
+@pytest.mark.parametrize("text,citations,flags", [
+    ("A training session was cancelled.", [], []),
+    ("Impact is unknown.", ["ev_foreign"], []),
+    ("Not yet determined", ["ev_foreign"], []),
+    ("Impact is unknown.", [], [{"excerpt": "unknown"}]),
+])
+def test_generation_cannot_normalize_away_invalid_output_without_database(
+    monkeypatch, text, citations, flags,
+):
+    from app.services import drafts, llm
+
+    raw = draft_elements("ev_ours")
+    raw["impact"] = {"text": text, "citations": citations, "sensitive_flags": flags}
+    monkeypatch.setattr(llm, "draft_elements", lambda *args, **kwargs: raw)
+    with pytest.raises(TracerError) as raised:
+        drafts._generate({"incident_id": "offline"}, {"ev_ours"}, 59)
+    assert (raised.value.code, raised.value.field) == (ErrorCode.DRAFTING_UNAVAILABLE, None)

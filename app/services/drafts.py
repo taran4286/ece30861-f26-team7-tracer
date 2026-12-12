@@ -85,7 +85,7 @@ def _generate(
     timeout is what's left of the request's budget for the call."""
     try:
         elements = llm.draft_elements(context, timeout=timeout)
-        validate_draft_elements(elements, evidence_ids=evidence_ids)
+        validate_draft_elements(elements, evidence_ids=evidence_ids, before_normalization=True)
         elements = normalize_missing_information(elements)
         validate_draft_elements(elements, evidence_ids=evidence_ids)
     except (llm.ProviderError, TracerError) as error:
@@ -113,18 +113,20 @@ def _generate(
 # Full clauses only: a substring search for "unknown" would erase known partial impact,
 # such as "80 failed payments; financial impact is unknown". These bounded grammatical
 # forms recognize uncertainty statements, not arbitrary factual support or contradictions.
+# Impact qualifiers are optional. Other subjects describe an unknown extent, count,
+# or whether a fact occurred; no evaluation-case sentence is encoded here.
 _UNKNOWN_SUBJECT = (
-    r"(?:(?:the )?(?:(?:business|financial|customer|operational)"
-    r"(?:,? (?:and )?(?:business|financial|customer|operational))* impact)"
-    r"|the extent of any message exposure and the business impact"
-    r"|whether anyone accessed local data and the resulting impact"
-    r"|the number of affected systems and accounts beyond the disabled account)"
+    r"(?:(?:the )?(?:(?:business|financial|customer|operational|legal|reputational)"
+    r"(?:,? (?:and )?(?:business|financial|customer|operational|legal|reputational))* )?impact"
+    r"|(?:the )?(?:extent|scope|nature|timing|number|amount|scale|duration)"
+    r"(?: (?!is\b|are\b|was\b|were\b|caused\b)[a-z][a-z'-]*){0,30}"
+    r"|whether(?: [a-z][a-z'-]*){1,30})"
 )
 _UNKNOWN_CLAUSE = re.compile(
     _UNKNOWN_SUBJECT
-    + r" (?:ha(?:s|ve) not (?:yet )?been established"
-    r"|(?:is|are) (?:not yet known|(?:still )?unknown)"
-    r"|remain(?:s)? unknown)"
+    + r" (?:ha(?:s|ve) not (?:yet )?been (?:established|determined|quantified|measured)"
+    r"|(?:is|are) (?:(?:not (?:yet )?)known|(?:(?:still|currently) )?unknown)"
+    r"|remain(?:s)? (?:(?:currently|still) )?unknown)"
     r"|no measured impact is available"
     r"|not yet determined",
     re.IGNORECASE,
@@ -141,8 +143,10 @@ def normalize_missing_information(elements: dict[str, Any]) -> dict[str, Any]:
     normalized = {}
     for name, element in elements.items():
         text = element["text"].strip().rstrip(".")
-        clauses = re.split(r"[.;]\s*", text)
-        unknown_only = all(_UNKNOWN_CLAUSE.fullmatch(clause) for clause in clauses)
+        clauses = [clause.strip() for clause in re.split(r"[.;]", text) if clause.strip()]
+        unknown_only = bool(clauses) and all(
+            _UNKNOWN_CLAUSE.fullmatch(clause) for clause in clauses
+        )
         normalized[name] = _undetermined() if unknown_only else {
             "text": element["text"],
             "citations": list(element["citations"]),
@@ -255,11 +259,15 @@ def _require_draftable(incident: Incident) -> None:
         raise TracerError(ErrorCode.INVALID_TRANSITION, "The incident state does not allow drafting")
 
 
-def validate_draft_elements(elements: Any, *, evidence_ids: set[str]) -> None:
+def validate_draft_elements(
+    elements: Any, *, evidence_ids: set[str], before_normalization: bool = False,
+) -> None:
     """Check the provider's four normalized elements against this incident's evidence IDs.
 
     Raise a field-specific error for the provider caller to handle. Evidence ownership is
     checkable here. Whether the evidence supports the prose is a separate review.
+    before_normalization checks shape and any supplied references but permits uncited
+    text; the full rules are mandatory after uncertainty normalization.
     """
     elements = require_object(elements, "elements")
     if elements.keys() != set(DRAFT_ELEMENTS):
@@ -280,13 +288,6 @@ def validate_draft_elements(elements: Any, *, evidence_ids: set[str]) -> None:
         if not isinstance(flags, list):
             raise invalid(f"{field}.sensitive_flags", "Expected a list of flags")
 
-        if text == _UNDETERMINED:
-            if citations or flags:
-                raise invalid(field, "Not yet determined requires empty citations and flags")
-            continue
-
-        if not citations:
-            raise invalid(f"{field}.citations", "Draft text requires at least one citation")
         for index, citation in enumerate(citations):
             if not isinstance(citation, str) or citation not in evidence_ids:
                 raise invalid(f"{field}.citations[{index}]", "Citation must reference this incident's evidence")
@@ -296,6 +297,14 @@ def validate_draft_elements(elements: Any, *, evidence_ids: set[str]) -> None:
             flag = require_object(flag, flag_field)
             require_string(flag, "excerpt", f"{flag_field}.excerpt")
             require_string(flag, "reason", f"{flag_field}.reason")
+
+        if before_normalization:
+            continue
+        if text == _UNDETERMINED:
+            if citations or flags:
+                raise invalid(field, "Not yet determined requires empty citations and flags")
+        elif not citations:
+            raise invalid(f"{field}.citations", "Draft text requires at least one citation")
 
 
 def accept_draft(
