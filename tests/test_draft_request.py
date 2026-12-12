@@ -573,3 +573,106 @@ def test_the_api_key_goes_only_to_the_trusted_base_url(
     [call] = calls
     assert (call.headers.get("authorization") == "Bearer sk-test") is sent
     assert json.loads(call.content)["model"] == "test-model"
+
+
+@pytest.mark.parametrize("text", [
+    "Business, financial and customer impact have not been established; no measured impact is available.",
+    "The extent of any message exposure and the business impact are not yet known.",
+    "The financial and customer impact has not been established.",
+    "Whether anyone accessed local data and the resulting impact are still unknown.",
+    "Whether anyone accessed local data and the resulting impact remain unknown.",
+])
+def test_uncertain_impact_is_canonical_in_response_and_storage(material, fake_llm, text):
+    raw = elements(material["evidence_ids"][0])
+    raw["impact"] = {"text": text, "citations": material["evidence_ids"], "sensitive_flags": []}
+    sent = fake_llm(lambda request: reply(raw))
+    before = read(material)
+    audit_before = [row.entry_id for row in audit_entries(material["incident_id"])]
+    result = request(material)
+    assert len(sent) == 1
+    assert result["elements"]["impact"] == UNDETERMINED
+    assert draft_rows(material["incident_id"])[0].elements == result["elements"]
+    assert raw["impact"]["text"] == text
+    assert read(material) == before
+    assert [row.entry_id for row in audit_entries(material["incident_id"])] == audit_before
+
+
+def test_normalization_does_not_hide_foreign_citations(material, fake_llm):
+    raw = elements(material["evidence_ids"][0])
+    raw["impact"] = {"text": "Business impact is unknown.",
+                     "citations": ["ev_foreign"], "sensitive_flags": []}
+    fake_llm(lambda request: reply(raw))
+    before, counts = read(material), table_counts()
+    with pytest.raises(TracerError) as raised:
+        request(material)
+    assert (raised.value.code, raised.value.field) == (ErrorCode.DRAFTING_UNAVAILABLE, None)
+    assert table_counts() == counts
+    assert read(material) == before
+
+
+def test_partial_known_impact_is_preserved_and_flagged(material, fake_llm):
+    raw = elements(material["evidence_ids"][0])
+    raw["impact"] = {
+        "text": "80 failed payments on gateway.example; financial impact is unknown.",
+        "citations": material["evidence_ids"], "sensitive_flags": [],
+    }
+    fake_llm(lambda request: reply(raw))
+    result = request(material)["elements"]["impact"]
+    assert result["text"] == raw["impact"]["text"]
+    assert result["citations"] == raw["impact"]["citations"]
+    assert any(flag["excerpt"] == "gateway.example" for flag in result["sensitive_flags"])
+
+
+@pytest.mark.parametrize("name,text", [
+    ("impact", "Business impact has not been established."),
+    ("impact", "The impact is unknown."),
+    ("impact", "Impact has not been determined."),
+    ("impact", "Impact has not yet been determined."),
+    ("impact", "Impact is not known."),
+    ("impact", "Impact is currently unknown."),
+    ("impact", "Business impact is unknown;"),
+    ("scope", "The extent of supplier disruption is not known."),
+    ("scope", "Whether archived contracts were viewed remains unknown."),
+])
+def test_uncited_uncertainty_is_normalized_before_full_validation(material, fake_llm, name, text):
+    raw = elements(material["evidence_ids"][0])
+    raw[name] = {"text": text, "citations": [], "sensitive_flags": []}
+    sent = fake_llm(lambda request: reply(raw))
+    result = request(material)
+    assert len(sent) == 1
+    assert result["elements"][name] == UNDETERMINED
+    assert draft_rows(material["incident_id"])[0].elements == result["elements"]
+
+
+@pytest.mark.parametrize("citations,flags", [
+    (["ev_foreign"], []),
+    ([["ev_nested"]], []),
+    ([], [{"excerpt": "unknown"}]),
+    ([], "not a list"),
+])
+def test_uncertainty_preflight_does_not_hide_invalid_structure_or_references(
+    material, fake_llm, citations, flags,
+):
+    raw = elements(material["evidence_ids"][0])
+    raw["impact"] = {"text": "Impact is unknown.", "citations": citations,
+                     "sensitive_flags": flags}
+    fake_llm(lambda request: reply(raw))
+    before, counts = read(material), table_counts()
+    with pytest.raises(TracerError) as raised:
+        request(material)
+    assert (raised.value.code, raised.value.field) == (ErrorCode.DRAFTING_UNAVAILABLE, None)
+    assert table_counts() == counts
+    assert read(material) == before
+
+
+def test_uncited_known_fact_is_still_rejected_after_normalization(material, fake_llm):
+    raw = elements(material["evidence_ids"][0])
+    raw["impact"] = {"text": "A training session was cancelled.",
+                     "citations": [], "sensitive_flags": []}
+    fake_llm(lambda request: reply(raw))
+    before, counts = read(material), table_counts()
+    with pytest.raises(TracerError) as raised:
+        request(material)
+    assert (raised.value.code, raised.value.field) == (ErrorCode.DRAFTING_UNAVAILABLE, None)
+    assert table_counts() == counts
+    assert read(material) == before
